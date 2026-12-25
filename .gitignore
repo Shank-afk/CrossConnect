@@ -1,0 +1,62 @@
+# OS & Editor
+.DS_Store
+Thumbs.db
+*.swp
+.vscode/
+.idea/
+
+# Secrets & Local State (NEVER COMMIT)
+.env
+.env.*
+*.pem
+*.key
+*.crt
+*.cer
+*.der
+*.p12
+*.jks
+*.keystore
+key.properties
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+# Rust
+core/target/
+**/target/
+
+# Flutter / Dart
+app/.dart_tool/
+app/.flutter-plugins
+app/.flutter-plugins-dependencies
+app/.packages
+app/build/
+app/coverage/
+
+# Android / Gradle
+**/android/.gradle/
+**/android/local.properties
+**/android/app/debug/
+**/android/app/profile/
+**/android/app/release/
+
+# macOS / Xcode
+**/macos/Pods/
+**/macos/Flutter/ephemeral/
+**/DerivedData/
+*.xcworkspace/xcuserdata/
+*.xcodeproj/xcuserdata/
+
+# Windows / Linux build outputs
+**/windows/flutter/ephemeral/
+**/linux/flutter/ephemeral/
+
+# Docs & Agent Files (local only — not tracked or pushed in git)
+.agents/
+docs/
+references/
+.scratch/
+AGENTS.md
+MEMORY.md
+DECISIONS.md
+WORKFLOWS.md

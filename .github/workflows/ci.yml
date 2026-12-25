@@ -1,0 +1,103 @@
+# CrossConnect CI — Strict Automated Quality Gates
+# Note: Rust and Flutter jobs auto-activate once core/Cargo.toml and app/pubspec.yaml exist.
+# Phase 1+ TODO: add macos-latest (Swift/Xcode) and Android Gradle CI jobs once native shims land.
+# Note: gitleaks-action works free on public repos; private org repos may require GITLEAKS_LICENSE.
+
+name: CrossConnect Quality Gates
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  secret-scan:
+    name: Security — Secret Scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Run Gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITLEAKS_CONFIG: .gitleaks.toml
+          # Required only on private GitHub organization repos:
+          # GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
+
+  rust-core:
+    name: Rust Core — Format, Lint, Test & Audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check if core/ scaffold exists
+        id: check
+        run: |
+          if [ -f core/Cargo.toml ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install Rust toolchain
+        if: steps.check.outputs.exists == 'true'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Check formatting
+        if: steps.check.outputs.exists == 'true'
+        working-directory: core
+        run: cargo fmt --all -- --check
+      - name: Lint (clippy -D warnings)
+        if: steps.check.outputs.exists == 'true'
+        working-directory: core
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Unit & integration tests
+        if: steps.check.outputs.exists == 'true'
+        working-directory: core
+        run: cargo test --workspace
+      - name: Dependency security audit
+        if: steps.check.outputs.exists == 'true'
+        uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          working-directory: core
+
+  flutter-app:
+    name: Flutter App — Format, Analyze & Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check if app/ scaffold exists
+        id: check
+        run: |
+          if [ -f app/pubspec.yaml ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install Flutter
+        if: steps.check.outputs.exists == 'true'
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Get dependencies
+        if: steps.check.outputs.exists == 'true'
+        working-directory: app
+        run: flutter pub get
+      - name: Check formatting
+        if: steps.check.outputs.exists == 'true'
+        working-directory: app
+        run: dart format --output=none --set-exit-if-changed lib test
+      - name: Static analysis & strict type check
+        if: steps.check.outputs.exists == 'true'
+        working-directory: app
+        run: flutter analyze --fatal-infos --fatal-warnings
+      - name: Unit & widget tests
+        if: steps.check.outputs.exists == 'true'
+        working-directory: app
+        run: flutter test

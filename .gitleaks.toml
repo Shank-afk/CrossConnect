@@ -1,0 +1,24 @@
+# Secret-leak prevention rules for CrossConnect (gitleaks)
+title = "CrossConnect Gitleaks Configuration"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "crossconnect-private-key-pem"
+description = "Detect PEM private keys accidentally committed"
+regex = '''-----BEGIN (EC |RSA |OPENSSH |ED25519 )?PRIVATE KEY-----'''
+tags = ["key", "pem", "security"]
+
+[[rules]]
+id = "crossconnect-env-secret"
+description = "Detect literal secret/token assignments in committed files"
+regex = '''(?i)(CROSSCONNECT_SECRET|PAIRING_KEY|IDENTITY_KEY)\s*=\s*["']?[A-Za-z0-9+/=_-]{16,}'''
+tags = ["secret", "crossconnect"]
+
+[allowlist]
+description = "Ignore generated docs templates and binary/build dirs"
+paths = [
+  '''\.agents/skills/''',
+  '''references/''',
+]
