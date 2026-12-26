@@ -1,0 +1,29 @@
+[package]
+name = "cc-net"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64.workspace = true
+bytes.workspace = true
+cc-protocol.workspace = true
+hkdf.workspace = true
+hmac.workspace = true
+mdns-sd.workspace = true
+prost.workspace = true
+quinn.workspace = true
+rand.workspace = true
+rcgen.workspace = true
+rustls.workspace = true
+sha2.workspace = true
+spake2.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+zeroize.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,238 @@
+//! Pairing, revocation, identity rotation, and permission/control operations on [`CoreRuntime`].
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use cc_net::PairedPeerRecord;
+use cc_net::identity::DeviceIdentity;
+use cc_platform::{HostShimRegistry, PermissionTarget};
+use cc_protocol::identity::PeerId;
+use tracing::warn;
+
+use crate::api_types::{LocalDeviceDto, PeerRoleDto, PendingPairDto, PinOfferDto, QrOfferDto};
+use crate::ffi_bridge::notify_host_status_changed;
+use crate::runtime::{CoreRuntime, SETTING_DISPLAY_NAME, SETTING_ONBOARDING_DONE};
+use crate::runtime_addr::parse_manual_socket_addr;
+use crate::runtime_dto::dto_to_role;
+use crate::runtime_identity::{persist_local_cert_der, sanitize_name, sanitize_remote_name};
+use crate::runtime_pairing::{PairingHostContext, open_pin_session, open_qr_session};
+use crate::runtime_pairing_init::{join_pin_session, join_qr_session};
+use crate::store::now_unix_ms;
+
+impl CoreRuntime {
+    /// Updates the local device display name.
+    pub fn set_display_name(&self, name: &str) -> Result<LocalDeviceDto, String> {
+        let clean = sanitize_name(name);
+        self.store
+            .set_setting(SETTING_DISPLAY_NAME, &clean)
+            .map_err(|e| e.to_string())?;
+        if let Ok(mut guard) = self.display_name.write() {
+            *guard = clean;
+        }
+        self.publish_mdns_advertisement();
+        self.notify_changed();
+        Ok(self.local_device_dto())
+    }
+
+    /// Persists onboarding completion and initial device name.
+    pub fn complete_onboarding(&self, name: &str) -> Result<LocalDeviceDto, String> {
+        self.store
+            .set_setting(SETTING_ONBOARDING_DONE, "1")
+            .map_err(|e| e.to_string())?;
+        self.set_display_name(name)
+    }
+
+    /// Opens a QR pairing window on the dedicated `crossconnect-pair/1` endpoint.
+    pub async fn start_qr_pairing(self: &Arc<Self>) -> Result<QrOfferDto, String> {
+        self.ensure_identity_not_pending_restart()?;
+        let offer = open_qr_session(self.pairing_context(), self.bind_ip).await?;
+        self.publish_mdns_advertisement();
+        self.notify_changed();
+        Ok(offer)
+    }
+
+    /// Opens a 6-digit PIN pairing window on the dedicated `crossconnect-pair/1` endpoint.
+    pub async fn start_pin_pairing(self: &Arc<Self>) -> Result<PinOfferDto, String> {
+        self.ensure_identity_not_pending_restart()?;
+        let offer = open_pin_session(self.pairing_context(), self.bind_ip).await?;
+        self.publish_mdns_advertisement();
+        self.notify_changed();
+        Ok(offer)
+    }
+
+    /// Initiates QR pairing against a scanned or pasted `cc://pair/v1?` URI.
+    pub async fn join_qr_pairing(self: &Arc<Self>, uri: &str) -> Result<PendingPairDto, String> {
+        self.ensure_identity_not_pending_restart()?;
+        join_qr_session(self.pairing_context(), uri).await
+    }
+
+    /// Initiates SPAKE2 6-digit PIN pairing against a manual `IP:port` address.
+    pub async fn join_pin_pairing(
+        self: &Arc<Self>,
+        addr: &str,
+        pin: &str,
+    ) -> Result<PendingPairDto, String> {
+        self.ensure_identity_not_pending_restart()?;
+        let sock = parse_manual_socket_addr(addr)?;
+        join_pin_session(self.pairing_context(), sock, pin).await
+    }
+
+    /// Resolves a pending local pairing confirmation using strictly the **local** role selection.
+    pub async fn confirm_pairing(
+        &self,
+        request_id: &str,
+        accepted: bool,
+        local_role: PeerRoleDto,
+    ) -> Result<(), String> {
+        let role = if accepted {
+            Some(dto_to_role(local_role))
+        } else {
+            None
+        };
+        let sender = self
+            .pairing
+            .lock()
+            .await
+            .pending
+            .remove(request_id)
+            .map(|p| p.responder)
+            .ok_or_else(|| "pairing confirmation request no longer active".to_owned())?;
+        let _ = sender.send(role);
+        self.notify_changed();
+        Ok(())
+    }
+
+    /// Cancels any active pairing window or pending confirmation (local UI action only).
+    pub async fn cancel_pairing(&self) {
+        let mut guard = self.pairing.lock().await;
+        guard.clear_pending();
+        guard.abort_initiators();
+        guard.stop_endpoint();
+        guard.coordinator.cancel().await;
+        drop(guard);
+        self.set_pairing_window_state(false, 0);
+        self.publish_mdns_advertisement();
+        self.notify_changed();
+    }
+
+    /// Atomically revokes a paired peer (`TlsPinCache` erase + `ERR_PEER_REVOKED` close + SQLite hard-delete).
+    pub fn revoke_peer(&self, peer_id_hex: &str) -> Result<(), String> {
+        let peer_id = PeerId::from_hex(peer_id_hex).map_err(|e| e.to_string())?;
+        {
+            let _guard = self
+                .trust_lock
+                .lock()
+                .map_err(|_| "trust lock poisoned".to_owned())?;
+            let _ = self
+                .transport
+                .revoke_peer(peer_id)
+                .map_err(|e| e.to_string())?;
+            let _ = self.store.delete_peer(peer_id).map_err(|e| e.to_string())?;
+            self.remove_all_live_conns(peer_id);
+        }
+        self.notify_changed();
+        notify_host_status_changed();
+        Ok(())
+    }
+
+    /// Rotates the stored Ed25519 seed and matching `cert_der` atomically, revoking old peers.
+    ///
+    /// Blocks new pairing sessions until restart so pre-restart peers never bind the old key.
+    pub fn regenerate_identity_seed(&self) -> Result<LocalDeviceDto, String> {
+        let secret_store = HostShimRegistry::global().secret_store().ok_or_else(|| {
+            "cannot rotate persistent identity without native Keychain/Keystore attached".to_owned()
+        })?;
+        let new_id = DeviceIdentity::generate().map_err(|e| e.to_string())?;
+        secret_store
+            .save_identity_seed(new_id.seed())
+            .map_err(|e| e.to_string())?;
+        persist_local_cert_der(&self.store, new_id.cert_der())?;
+        self.identity_restart_required
+            .store(true, Ordering::Release);
+        let peers = self.store.list_peers().map_err(|e| e.to_string())?;
+        let mut revoke_errors = Vec::new();
+        for peer in peers {
+            if let Err(err) = self.revoke_peer(&peer.peer_id.to_hex()) {
+                warn!(
+                    subsystem = "runtime",
+                    event = "rotate_revoke_failed",
+                    peer_id = %peer.peer_id.short_hex(),
+                    "failed to revoke peer during identity rotation"
+                );
+                revoke_errors.push(err);
+            }
+        }
+        self.notify_changed();
+        if !revoke_errors.is_empty() {
+            return Err(format!(
+                "Identity rotated; restart CrossConnect. Some peer revocations failed ({}).",
+                revoke_errors.len()
+            ));
+        }
+        Ok(self.local_device_dto())
+    }
+
+    /// Triggers an immediate snapshot broadcast after UI requests discovery refresh.
+    pub fn refresh_discovery(&self) {
+        self.notify_changed();
+    }
+
+    /// Opens the OS Settings pane for `target_id`.
+    pub fn open_permission_settings(target_id: &str) -> Result<(), String> {
+        let target = PermissionTarget::from_id(target_id)
+            .ok_or_else(|| format!("unknown permission target '{target_id}'"))?;
+        HostShimRegistry::global()
+            .permission_probe()
+            .open_os_settings(target)
+            .map_err(|e| e.to_string())
+    }
+
+    fn ensure_identity_not_pending_restart(&self) -> Result<(), String> {
+        if self.identity_restart_required.load(Ordering::Acquire) {
+            return Err(
+                "Identity key rotated. Restart CrossConnect before pairing new devices.".to_owned(),
+            );
+        }
+        Ok(())
+    }
+
+    fn pairing_context(self: &Arc<Self>) -> PairingHostContext {
+        let rt_paired = self.clone();
+        let rt_window = self.clone();
+        let rt_changed = self.clone();
+        PairingHostContext {
+            identity: self.transport.identity().clone(),
+            local_info: self.local_device_info_proto(),
+            store: self.store.clone(),
+            pairing: self.pairing.clone(),
+            on_paired: Arc::new(move |record| rt_paired.persist_and_pin_peer(record)),
+            on_pair_window: Arc::new(move |open, port| {
+                rt_window.set_pairing_window_state(open, port);
+            }),
+            on_changed: Arc::new(move || {
+                rt_changed.publish_mdns_advertisement();
+                rt_changed.notify_changed();
+            }),
+        }
+    }
+
+    fn persist_and_pin_peer(&self, record: PairedPeerRecord) -> Result<(), String> {
+        let _guard = self
+            .trust_lock
+            .lock()
+            .map_err(|_| "trust lock poisoned".to_owned())?;
+        let display = sanitize_remote_name(&record.remote_device_info.display_name, record.peer_id);
+        let os_kind = record.remote_device_info.os_kind();
+        self.store
+            .upsert_paired_peer(&record, &display, os_kind, now_unix_ms())
+            .map_err(|err| format!("failed to persist paired peer: {err}"))?;
+        self.transport
+            .pins()
+            .upsert(record.peer_id, record.cert_hash)
+            .map_err(|err| format!("failed to pin paired peer certificate: {err}"))?;
+        if let Ok(mut map) = self.nearby_peers.lock() {
+            map.retain(|_, v| v.pairing_open || v.peer_id_hint != record.peer_id.short_hex());
+        }
+        Ok(())
+    }
+}

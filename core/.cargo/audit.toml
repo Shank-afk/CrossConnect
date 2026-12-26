@@ -1,0 +1,12 @@
+# cargo-audit configuration for the CrossConnect Rust workspace.
+# Keep ignores minimal, justified, and tied to an explicit removal condition.
+
+[advisories]
+ignore = [
+    # RUSTSEC-2026-0620: curve25519-dalek 4.1.3 (transitive via spake2 0.4.0).
+    # Scalar multiplication arithmetic bug in the x86_64 nightly AVX-512 backend.
+    # CrossConnect builds with stable rustc 1.101.0 (unaffected; serial/simd/fiat
+    # backends are unaffected, and arm64 macOS/Android do not use AVX-512).
+    # Remove once spake2 bumps to a curve25519-dalek >= 5.1.0 dependency.
+    "RUSTSEC-2026-0620",
+]

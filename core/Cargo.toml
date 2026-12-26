@@ -1,0 +1,53 @@
+[workspace]
+resolver = "3"
+members = [
+    "cc-protocol",
+    "cc-net",
+    "cc-platform",
+    "cc-core",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+publish = false
+
+[workspace.dependencies]
+# Internal crates
+cc-protocol = { path = "cc-protocol" }
+cc-net = { path = "cc-net" }
+cc-platform = { path = "cc-platform" }
+
+# Core utilities & FFI/storage/crypto/transport
+# `sha2` is pinned to 0.10.9 (and `hkdf` 0.12.4 / `hmac` 0.12.1) to align with
+# `spake2 0.4.0` per references/rust/crates-and-crypto.md §3 Option A.
+# `base64` drops default `simd-unsafe`; `rcgen` drops unused `pem`.
+base64 = { version = "0.23.1", default-features = false, features = ["std"] }
+bytes = "1.12.2"
+hkdf = "0.12.4"
+hmac = "0.12.1"
+mdns-sd = "0.23.1"
+prost = "0.14.6"
+prost-build = "0.14.6"
+quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring", "log", "bloom"] }
+rand = "0.10.5"
+rcgen = { version = "0.14.12", default-features = false, features = ["crypto", "ring"] }
+sha2 = "0.10.9"
+spake2 = "0.4.0"
+subtle = "2.6.1"
+thiserror = "2.0.24"
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
+tracing = "0.1.45"
+zeroize = { version = "1.9.2", features = ["derive"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "logging", "std"] }
+flutter_rust_bridge = "=2.13.0"
+jni = "0.21.1"
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "cache"] }
+
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(frb_expand)'] }
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"

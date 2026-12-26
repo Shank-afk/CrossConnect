@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <!-- CrossConnect is 100% local-only: never back up DB, paired certs, or wrapped seed. -->
+    <cloud-backup>
+        <exclude domain="root" path="." />
+        <exclude domain="database" path="crossconnect.sqlite" />
+        <exclude domain="sharedpref" path="cc_wrapped_identity.xml" />
+        <exclude domain="file" path="." />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="root" path="." />
+        <exclude domain="database" path="crossconnect.sqlite" />
+        <exclude domain="sharedpref" path="cc_wrapped_identity.xml" />
+        <exclude domain="file" path="." />
+    </device-transfer>
+</data-extraction-rules>
