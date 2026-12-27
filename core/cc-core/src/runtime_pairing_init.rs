@@ -8,17 +8,14 @@ use cc_net::NetError;
 use cc_net::identity::CertHash;
 use cc_net::pairing_pin::PairingPin;
 use cc_net::pairing_qr::{ValidatedQrOffer, decode_qr_uri};
-use cc_net::transport::{connect_pair_pin, connect_pair_qr_any};
+use cc_net::transport::{connect_pair_pin_with_ip, connect_pair_qr_any_with_ip};
 use cc_protocol::identity::PeerId;
 use cc_protocol::state::{PIN_MAX_ATTEMPTS, PairingMode};
 use cc_protocol::wire::proto;
 use tokio::sync::{Mutex, oneshot};
 
-use crate::api_types::{OsKindDto, PairingStatusDto, PeerRoleDto, PendingPairDto};
-use crate::runtime_identity::sanitize_remote_name;
-use crate::runtime_pairing::{
-    CONFIRM_WAIT_TIMEOUT, PairingHostContext, PairingState, PendingConfirmation, new_request_id,
-};
+use crate::api_types::{OsKindDto, PairingStatusDto, PendingPairDto};
+use crate::runtime_pairing::{PairingHostContext, PairingState, request_local_confirmation};
 
 const QR_PER_ADDR_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -174,50 +171,20 @@ async fn start_initiator_pair(
         let approve_cb = move |remote_info: proto::DeviceInfo,
                                peer_id: PeerId,
                                cert_hash: CertHash| async move {
-            let existing_name = store_cb
-                .get_peer(peer_id)
-                .ok()
-                .flatten()
-                .map(|p| p.display_name);
-            let request_id = new_request_id();
-            let dto = PendingPairDto {
-                request_id: request_id.clone(),
-                peer_name: sanitize_remote_name(&remote_info.display_name, peer_id),
-                peer_os: os_proto_to_dto(remote_info.os_kind()),
-                peer_id_short: peer_id.display_short(),
-                cert_fingerprint_short: cert_hash.short_hex(),
-                is_duplicate: existing_name.is_some(),
-                existing_name,
-                default_role: PeerRoleDto::Guest,
-            };
-            let (tx, rx) = oneshot::channel();
-            {
-                let mut guard = pairing_cb.lock().await;
-                guard.last_error = None;
-                guard.pending.insert(
-                    request_id.clone(),
-                    PendingConfirmation {
-                        dto: dto.clone(),
-                        responder: tx,
-                    },
-                );
-            }
-            if let Some(sender) = ready_for_cb.lock().await.take() {
-                let _ = sender.send(Ok(dto));
-            }
-            changed_cb();
-            let decision = tokio::time::timeout(CONFIRM_WAIT_TIMEOUT, rx)
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .flatten();
-            pairing_cb.lock().await.pending.remove(&request_id);
-            changed_cb();
-            decision
+            request_local_confirmation(
+                store_cb,
+                pairing_cb,
+                changed_cb,
+                remote_info,
+                peer_id,
+                cert_hash,
+                Some(ready_for_cb),
+            )
+            .await
         };
 
         let result = if let Some(offer) = qr_offer {
-            connect_pair_qr_any(
+            connect_pair_qr_any_with_ip(
                 &task_ctx.identity,
                 &targets,
                 &offer,
@@ -228,7 +195,7 @@ async fn start_initiator_pair(
             .await
         } else if let Some(pin_val) = pin {
             if let Some(&target) = targets.first() {
-                connect_pair_pin(
+                connect_pair_pin_with_ip(
                     &task_ctx.identity,
                     target,
                     &pin_val,
@@ -244,8 +211,8 @@ async fn start_initiator_pair(
         };
 
         match result {
-            Ok(record) => {
-                if let Err(err) = (task_ctx.on_paired)(record) {
+            Ok((record, peer_ip)) => {
+                if let Err(err) = (task_ctx.on_paired)(record, Some(peer_ip), true) {
                     let mut guard = task_ctx.pairing.lock().await;
                     guard.last_error = Some(("PERSIST_ERROR".to_owned(), err));
                 }

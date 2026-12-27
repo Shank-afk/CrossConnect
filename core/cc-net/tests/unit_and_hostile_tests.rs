@@ -55,6 +55,7 @@ fn sample_device_info(identity: &DeviceIdentity, name: &str) -> proto::DeviceInf
         app_version: "0.1.0".to_owned(),
         protocol_version: cc_protocol::PROTOCOL_VERSION,
         capabilities: None,
+        app_quic_port: 0,
     }
 }
 

@@ -3,7 +3,10 @@ import 'dart:async';
 import 'package:crossconnect_app/main.dart';
 import 'package:crossconnect_app/src/rust/api.dart';
 import 'package:crossconnect_app/src/state/crossconnect_client.dart';
+import 'package:crossconnect_app/src/state/host_channel.dart';
 import 'package:crossconnect_app/src/state/models.dart';
+import 'package:crossconnect_app/src/ui/pair_sheet.dart';
+import 'package:crossconnect_app/src/ui/widgets/pair_tabs.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -619,4 +622,92 @@ void main() {
       expect(find.textContaining('Could not unpair device:'), findsWidgets);
     },
   );
+
+  test('formatPairingEndpoint brackets IPv6 and IPv4-mapped IPv6 literals', () {
+    expect(formatPairingEndpoint('192.168.1.42', 49123), '192.168.1.42:49123');
+    expect(
+      formatPairingEndpoint('192.168.1.42:48900', 49123),
+      '192.168.1.42:49123',
+    );
+    expect(formatPairingEndpoint('fe80::1', 49123), '[fe80::1]:49123');
+    expect(
+      formatPairingEndpoint('::ffff:192.0.2.1', 49123),
+      '[::ffff:192.0.2.1]:49123',
+    );
+    expect(formatPairingEndpoint('[fd00::5]:48900', 49123), '[fd00::5]:49123');
+  });
+
+  testWidgets('watchEvents completion surfaces stopped-service banner', (
+    tester,
+  ) async {
+    final fake = _FakeClient(onboardingDone: true);
+    await tester.pumpWidget(CrossConnectApp(client: fake));
+    await tester.pumpAndSettle();
+
+    await fake._events.close();
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Background service stopped'), findsOneWidget);
+  });
+
+  test(
+    'CrossConnectHostChannel.isValidPairUri validates cc://pair/v1 only',
+    () {
+      expect(
+        CrossConnectHostChannel.isValidPairUri('cc://pair/v1?abc'),
+        isTrue,
+      );
+      expect(CrossConnectHostChannel.isValidPairUri('cc://pair/v1?'), isFalse);
+      expect(
+        CrossConnectHostChannel.isValidPairUri('https://evil.test'),
+        isFalse,
+      );
+      expect(
+        CrossConnectHostChannel.isValidPairUri('cc://pair/v1?${'a' * 2048}'),
+        isFalse,
+      );
+    },
+  );
+
+  testWidgets('external initialUri pre-fills PairSheet without auto-dialing', (
+    tester,
+  ) async {
+    final fake = _FakeClient(onboardingDone: true);
+    var joinCalls = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: PairSheet(
+            pairing: const CcPairingStatus(
+              mode: 'idle',
+              expiresInSecs: 0,
+              attemptsRemaining: 3,
+              lockoutSeconds: 0,
+            ),
+            pendingPair: null,
+            cameraPermissionStatus: 'not_determined',
+            initialUri: 'cc://pair/v1?EXTERNAL_PAYLOAD',
+            onStartQr: fake.startQrPairing,
+            onStartPin: fake.startPinPairing,
+            onJoinQr: (uri) async {
+              joinCalls += 1;
+              return fake.joinQrPairing(uri);
+            },
+            onJoinPin: (addr, pin) => fake.joinPinPairing(addr: addr, pin: pin),
+            onConfirm: (id, accepted, role) => fake.confirmPairing(
+              requestId: id,
+              accepted: accepted,
+              localRole: role,
+            ),
+            onCancel: fake.cancelPairing,
+            onOpenCameraSettings: () async {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(joinCalls, 0);
+    expect(find.text('cc://pair/v1?EXTERNAL_PAYLOAD'), findsOneWidget);
+  });
 }

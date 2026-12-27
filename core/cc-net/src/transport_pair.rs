@@ -54,6 +54,31 @@ where
     F: FnOnce(proto::DeviceInfo, PeerId, CertHash) -> Fut,
     Fut: Future<Output = Option<PeerRole>>,
 {
+    connect_pair_qr_any_with_ip(
+        identity,
+        addrs,
+        offer,
+        local_info,
+        per_addr_timeout,
+        approve,
+    )
+    .await
+    .map(|(record, _)| record)
+}
+
+/// Same as [`connect_pair_qr_any`], returning the reachable responder IP for post-pair dialing.
+pub async fn connect_pair_qr_any_with_ip<F, Fut>(
+    identity: &DeviceIdentity,
+    addrs: &[SocketAddr],
+    offer: &ValidatedQrOffer,
+    local_info: &proto::DeviceInfo,
+    per_addr_timeout: Duration,
+    approve: F,
+) -> Result<(PairedPeerRecord, IpAddr), NetError>
+where
+    F: FnOnce(proto::DeviceInfo, PeerId, CertHash) -> Fut,
+    Fut: Future<Output = Option<PeerRole>>,
+{
     if addrs.is_empty() {
         return Err(NetError::InvalidQrPayload(
             "QR payload contains no valid peer address".to_owned(),
@@ -96,10 +121,11 @@ where
     let Some((endpoint, conn)) = connected else {
         return Err(last_err);
     };
+    let peer_ip = conn.remote_address().ip();
     let res = run_qr_pair_initiator(&conn, offer, local_info, approve).await;
     conn.close(VarInt::from_u32(0), b"done");
     endpoint.close(VarInt::from_u32(0), b"done");
-    res
+    res.map(|record| (record, peer_ip))
 }
 
 /// Connects to a pairing responder over ephemeral mTLS and executes SPAKE2 PIN pairing.
@@ -114,6 +140,23 @@ where
     F: FnOnce(proto::DeviceInfo, PeerId, CertHash) -> Fut,
     Fut: Future<Output = Option<PeerRole>>,
 {
+    connect_pair_pin_with_ip(identity, addr, pin, local_info, approve)
+        .await
+        .map(|(record, _)| record)
+}
+
+/// Same as [`connect_pair_pin`], returning the responder IP for post-pair dialing.
+pub async fn connect_pair_pin_with_ip<F, Fut>(
+    identity: &DeviceIdentity,
+    addr: SocketAddr,
+    pin: &PairingPin,
+    local_info: &proto::DeviceInfo,
+    approve: F,
+) -> Result<(PairedPeerRecord, IpAddr), NetError>
+where
+    F: FnOnce(proto::DeviceInfo, PeerId, CertHash) -> Fut,
+    Fut: Future<Output = Option<PeerRole>>,
+{
     let client_cfg = build_pair_pin_client_config(identity)?;
     let endpoint = ephemeral_client_endpoint(addr.ip(), client_cfg)?;
     let conn = endpoint
@@ -121,10 +164,11 @@ where
         .map_err(|err| NetError::Transport(format!("PIN connect failed: {err}")))?
         .await
         .map_err(|err| NetError::Transport(format!("PIN TLS handshake failed: {err}")))?;
+    let peer_ip = conn.remote_address().ip();
     let res = run_pin_pair_initiator(&conn, identity.cert_hash(), pin, local_info, approve).await;
     conn.close(VarInt::from_u32(0), b"done");
     endpoint.close(VarInt::from_u32(0), b"done");
-    res
+    res.map(|record| (record, peer_ip))
 }
 
 fn ephemeral_client_endpoint(

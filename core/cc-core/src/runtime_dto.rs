@@ -147,6 +147,7 @@ impl CoreRuntime {
                 android_control_mode: proto::AndroidControlMode::AndroidControlAppOnly as i32,
                 h264_profiles: Vec::new(),
             }),
+            app_quic_port: u32::from(self.quic_port),
         }
     }
 

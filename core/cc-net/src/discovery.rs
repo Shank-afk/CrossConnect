@@ -69,6 +69,34 @@ pub struct DiscoveredPeer {
     pub addrs: Vec<SocketAddr>,
 }
 
+/// Enumerates active non-loopback, non-link-local IPv4 and IPv6 interface addresses
+/// using OS `if-addrs` (covers LAN, Wi-Fi Hotspot, and USB tethering subnets).
+#[must_use]
+pub fn local_interface_ips() -> Vec<IpAddr> {
+    let mut out = Vec::new();
+    let Ok(ifaces) = if_addrs::get_if_addrs() else {
+        return out;
+    };
+    for iface in ifaces {
+        if !iface.is_oper_up() || iface.is_loopback() {
+            continue;
+        }
+        if iface.name.starts_with("awdl") || iface.name.starts_with("llw") {
+            continue;
+        }
+        let ip = iface.addr.ip();
+        let unusable = ip.is_unspecified()
+            || ip.is_loopback()
+            || ip.is_multicast()
+            || matches!(ip, IpAddr::V4(v4) if v4.is_broadcast())
+            || matches!(ip, IpAddr::V6(v6) if v6.is_unicast_link_local());
+        if !unusable && !out.contains(&ip) {
+            out.push(ip);
+        }
+    }
+    out
+}
+
 /// Wrapper around `mdns-sd::ServiceDaemon` for `_crossconnect._udp.local.`.
 pub struct MdnsDiscovery {
     daemon: ServiceDaemon,

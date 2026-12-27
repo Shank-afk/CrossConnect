@@ -106,12 +106,15 @@ pub(crate) fn new_request_id() -> String {
     }
 }
 
+pub(crate) type OnPairedCallback =
+    Arc<dyn Fn(PairedPeerRecord, Option<IpAddr>, bool) -> Result<(), String> + Send + Sync>;
+
 pub(crate) struct PairingHostContext {
     pub(crate) identity: DeviceIdentity,
     pub(crate) local_info: proto::DeviceInfo,
     pub(crate) store: Arc<Store>,
     pub(crate) pairing: Arc<Mutex<PairingState>>,
-    pub(crate) on_paired: Arc<dyn Fn(PairedPeerRecord) -> Result<(), String> + Send + Sync>,
+    pub(crate) on_paired: OnPairedCallback,
     pub(crate) on_pair_window: Arc<dyn Fn(bool, u16) + Send + Sync>,
     pub(crate) on_changed: Arc<dyn Fn() + Send + Sync>,
 }
@@ -268,6 +271,7 @@ async fn run_pair_accept_loop(
                     remote_info,
                     peer_id,
                     cert_hash,
+                    None,
                 )
                 .await
             };
@@ -288,11 +292,12 @@ async fn run_pair_accept_loop(
                     .await
                 }
             };
+            let peer_ip = conn.remote_address().ip();
             conn.close(VarInt::from_u32(0), b"done");
 
             match res {
                 Ok(record) => {
-                    let persist_res = on_paired(record);
+                    let persist_res = on_paired(record, Some(peer_ip), false);
                     let mut guard = pairing.lock().await;
                     match persist_res {
                         Ok(()) => {
@@ -336,6 +341,9 @@ async fn run_pair_accept_loop(
     }
 }
 
+pub(crate) type ConfirmReadySender =
+    Arc<Mutex<Option<oneshot::Sender<Result<PendingPairDto, String>>>>>;
+
 pub(crate) async fn request_local_confirmation(
     store: Arc<Store>,
     pairing: Arc<Mutex<PairingState>>,
@@ -343,6 +351,7 @@ pub(crate) async fn request_local_confirmation(
     remote_info: proto::DeviceInfo,
     peer_id: PeerId,
     cert_hash: CertHash,
+    ready_cell: Option<ConfirmReadySender>,
 ) -> Option<PeerRole> {
     let existing_name = store
         .get_peer(peer_id)
@@ -364,22 +373,29 @@ pub(crate) async fn request_local_confirmation(
     let (tx, rx) = oneshot::channel();
     {
         let mut guard = pairing.lock().await;
+        if ready_cell.is_some() {
+            guard.last_error = None;
+        }
         guard.pending.insert(
             request_id.clone(),
-            PendingConfirmation { dto, responder: tx },
+            PendingConfirmation {
+                dto: dto.clone(),
+                responder: tx,
+            },
         );
     }
+    if let Some(cell) = ready_cell
+        && let Some(sender) = cell.lock().await.take()
+    {
+        let _ = sender.send(Ok(dto));
+    }
     on_changed();
-
     let decision = tokio::time::timeout(CONFIRM_WAIT_TIMEOUT, rx)
         .await
         .ok()
         .and_then(Result::ok)
         .flatten();
-    {
-        let mut guard = pairing.lock().await;
-        guard.pending.remove(&request_id);
-    }
+    pairing.lock().await.pending.remove(&request_id);
     on_changed();
     decision
 }

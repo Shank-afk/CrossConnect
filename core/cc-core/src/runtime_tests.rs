@@ -280,6 +280,35 @@ fn loopback_pair_pin_ping_revoke_and_debug_log_redaction() {
         }
         assert!(pin_paired, "real PIN pairing must persist on both sides");
 
+        // Freshly paired peers must auto-dial crossconnect/1 and become Online
+        // without mDNS or manual Add by IP (fixes multicast-filtered Wi-Fi UX).
+        let mut both_online = false;
+        for _ in 0..80 {
+            let sa = a.tokio_handle().block_on(a.snapshot()).ok();
+            let sb = b.tokio_handle().block_on(b.snapshot()).ok();
+            let a_on = sa.is_some_and(|s| {
+                s.paired.iter().any(|p| {
+                    p.peer_id_hex == b.peer_id().to_hex()
+                        && p.state == crate::api_types::PeerConnectionStateDto::Online
+                })
+            });
+            let b_on = sb.is_some_and(|s| {
+                s.paired.iter().any(|p| {
+                    p.peer_id_hex == a.peer_id().to_hex()
+                        && p.state == crate::api_types::PeerConnectionStateDto::Online
+                })
+            });
+            if a_on && b_on {
+                both_online = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(
+            both_online,
+            "freshly paired peers must auto-connect Online without mDNS"
+        );
+
         // Verify PendingPairDto.cert_fingerprint_short matches PeerSummaryDto (SHA-256(cert_der)).
         let snap_a_paired = a
             .tokio_handle()

@@ -32,15 +32,13 @@ class CrossConnectService : Service() {
     private val localBinder = LocalBinder()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val coreLock = Any()
-    private val coreExecutor = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "cc-core-lifecycle").apply { isDaemon = true }
-    }
     private val listeners = CopyOnWriteArraySet<LifecycleListener>()
 
     private var multicastLock: WifiManager.MulticastLock? = null
     @Volatile private var coreStarted = false
     @Volatile private var startQueued = false
     @Volatile private var stopping = false
+    @Volatile private var foregroundActive = false
 
     inner class LocalBinder : Binder() {
         fun service(): CrossConnectService = this@CrossConnectService
@@ -61,7 +59,7 @@ class CrossConnectService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder {
-        if (!stopping && CcServiceNotifications.hasConnectedDevicePrerequisites(this)) {
+        if (!stopping && foregroundActive && CcServiceNotifications.hasConnectedDevicePrerequisites(this)) {
             scheduleBootstrap(isStickyRestart = false)
         }
         return localBinder
@@ -96,11 +94,13 @@ class CrossConnectService : Service() {
         if (!promoteToForeground()) {
             Log.w(TAG, "Unable to promote Foreground Service; stopping cleanly")
             stopping = true
+            foregroundActive = false
             notifyCoreStoppedOnMain()
             shutdownCoreAndStop()
             return START_NOT_STICKY
         }
 
+        foregroundActive = true
         acquireMulticastLock()
         scheduleBootstrap(isStickyRestart = isStickyRestart)
         return START_STICKY
@@ -108,16 +108,16 @@ class CrossConnectService : Service() {
 
     override fun onDestroy() {
         stopping = true
+        foregroundActive = false
         if (serviceRef?.get() === this) {
             serviceRef = null
         }
         releaseMulticastLock()
         try {
-            coreExecutor.execute { shutdownCore() }
+            lifecycleExecutor.execute { shutdownCore() }
         } catch (_: RejectedExecutionException) {
             shutdownCore()
         }
-        coreExecutor.shutdown()
         super.onDestroy()
     }
 
@@ -143,11 +143,11 @@ class CrossConnectService : Service() {
             startQueued = true
         }
         try {
-            coreExecutor.execute {
+            lifecycleExecutor.execute {
                 try {
                     bootstrapRustCore()
                     if (stopping) {
-                        shutdownCore()
+                        shutdownCore(onlyIfStopping = true)
                         return@execute
                     }
                     if (isStickyRestart && coreStarted && !safeHasActiveOrPairedPeers()) {
@@ -199,10 +199,10 @@ class CrossConnectService : Service() {
         }
     }
 
-    private fun shutdownCore() {
+    private fun shutdownCore(onlyIfStopping: Boolean = false) {
         releaseMulticastLock()
         val shouldStop = synchronized(coreLock) {
-            if (!coreStarted) {
+            if (!coreStarted || (onlyIfStopping && !stopping)) {
                 false
             } else {
                 coreStarted = false
@@ -217,21 +217,24 @@ class CrossConnectService : Service() {
             }
         }
     }
-
     private fun shutdownCoreAndStop() {
         releaseMulticastLock()
         try {
-            coreExecutor.execute {
-                shutdownCore()
+            lifecycleExecutor.execute {
+                shutdownCore(onlyIfStopping = true)
                 mainHandler.post {
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf()
+                    if (stopping) {
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf()
+                    }
                 }
             }
         } catch (_: RejectedExecutionException) {
-            shutdownCore()
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            shutdownCore(onlyIfStopping = true)
+            if (stopping) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
         }
     }
 
@@ -290,17 +293,11 @@ class CrossConnectService : Service() {
     }
 
     private fun acquireMulticastLock() {
-        if (multicastLock?.isHeld == true) {
-            return
-        }
+        if (multicastLock?.isHeld == true) return
         val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
         multicastLock = wifi.createMulticastLock("crossconnect_mdns").apply {
             setReferenceCounted(false)
-            try {
-                acquire()
-            } catch (err: Exception) {
-                Log.w(TAG, "MulticastLock acquire failed: ${err.javaClass.simpleName}")
-            }
+            runCatching { acquire() }.onFailure { Log.w(TAG, "MulticastLock acquire failed: ${it.javaClass.simpleName}") }
         }
     }
 
@@ -324,6 +321,12 @@ class CrossConnectService : Service() {
 
         @Volatile
         private var serviceRef: WeakReference<CrossConnectService>? = null
+
+        // Shared single-thread executor so an old instance's onDestroy teardown
+        // cannot race a newly recreated instance's nativeStartCore.
+        private val lifecycleExecutor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "cc-core-lifecycle").apply { isDaemon = true }
+        }
 
         /** JNI callback invoked by Rust `cc-core` when peer/session status changes. */
         @JvmStatic

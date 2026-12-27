@@ -23,6 +23,8 @@ class PairSheet extends StatefulWidget {
     required this.onCancel,
     required this.onOpenCameraSettings,
     this.initialAddr,
+    this.initialUri,
+    this.autoSubmitUri = false,
   });
 
   final CcPairingStatus pairing;
@@ -41,6 +43,8 @@ class PairSheet extends StatefulWidget {
   final Future<void> Function() onCancel;
   final Future<void> Function() onOpenCameraSettings;
   final String? initialAddr;
+  final String? initialUri;
+  final bool autoSubmitUri;
 
   @override
   State<PairSheet> createState() => _PairSheetState();
@@ -64,12 +68,21 @@ class _PairSheetState extends State<PairSheet> {
   @override
   void initState() {
     super.initState();
-    _tab = (widget.initialAddr != null && widget.initialAddr!.trim().isNotEmpty)
-        ? 2
-        : 0;
-    _uriController = TextEditingController();
+    final hasUri =
+        widget.initialUri != null && widget.initialUri!.trim().isNotEmpty;
+    final hasAddr =
+        widget.initialAddr != null && widget.initialAddr!.trim().isNotEmpty;
+    _tab = hasUri ? 1 : (hasAddr ? 2 : 0);
+    _uriController = TextEditingController(text: widget.initialUri ?? '');
     _addrController = TextEditingController(text: widget.initialAddr ?? '');
     _pinController = TextEditingController();
+    if (hasUri && widget.autoSubmitUri) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          _submitQrUri();
+        }
+      });
+    }
   }
 
   @override

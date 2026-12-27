@@ -147,49 +147,15 @@ pub const fn classify_transport(addr: SocketAddr) -> TransportKindDto {
     }
 }
 
-/// Discovers local non-loopback IPv4 and IPv6 ULA/global literals best-effort using
-/// connected UDP route probes (zero packets sent on the wire).
-///
-/// Covers typical LAN, Wi-Fi Hotspot, USB tethering, Windows ICS, and IPv6 ULA/global routes.
+/// Discovers active non-loopback, non-link-local IPv4 and IPv6 interface addresses
+/// via OS `if-addrs` (covers LAN, Wi-Fi Hotspot, and any USB tethering subnet).
 #[must_use]
 pub fn local_advertise_addrs() -> Vec<IpAddr> {
-    let mut addrs = Vec::new();
-    for probe in [
-        "192.0.2.1:9",
-        "10.255.255.1:9",
-        "172.16.0.1:9",
-        "192.168.0.1:9",
-        "192.168.42.129:9",
-        "192.168.43.1:9",
-        "192.168.137.1:9",
-        "169.254.1.1:9",
-    ] {
-        probe_local_addr("0.0.0.0:0", probe, &mut addrs);
-    }
-    for probe in ["[2001:db8::1]:9", "[fd00::1]:9"] {
-        probe_local_addr("[::]:0", probe, &mut addrs);
-    }
+    let mut addrs = cc_net::discovery::local_interface_ips();
     if addrs.is_empty() {
         addrs.push(IpAddr::V4(Ipv4Addr::LOCALHOST));
     }
     addrs
-}
-
-fn probe_local_addr(bind_addr: &str, target: &str, out: &mut Vec<IpAddr>) {
-    if let Ok(sock) = std::net::UdpSocket::bind(bind_addr)
-        && sock.connect(target).is_ok()
-        && let Ok(local) = sock.local_addr()
-    {
-        let ip = local.ip();
-        let unusable = ip.is_unspecified()
-            || ip.is_loopback()
-            || ip.is_multicast()
-            || matches!(ip, IpAddr::V4(v4) if v4.is_broadcast())
-            || matches!(ip, IpAddr::V6(v6) if v6.is_unicast_link_local());
-        if !unusable && !out.contains(&ip) {
-            out.push(ip);
-        }
-    }
 }
 
 #[cfg(test)]

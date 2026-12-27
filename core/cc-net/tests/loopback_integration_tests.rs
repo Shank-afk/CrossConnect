@@ -60,6 +60,7 @@ fn device_info(id: &DeviceIdentity, name: &str, os: OsKind) -> proto::DeviceInfo
         app_version: "0.1.0".to_owned(),
         protocol_version: cc_protocol::PROTOCOL_VERSION,
         capabilities: Some(proto::DeviceCapabilities::default()),
+        app_quic_port: 0,
     }
 }
 

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:crossconnect_app/src/rust/api.dart';
 import 'package:crossconnect_app/src/state/crossconnect_client.dart';
+import 'package:crossconnect_app/src/state/host_channel.dart';
 import 'package:crossconnect_app/src/state/models.dart';
 import 'package:crossconnect_app/src/ui/device_detail_screen.dart';
 import 'package:crossconnect_app/src/ui/devices_screen.dart';
@@ -9,6 +10,7 @@ import 'package:crossconnect_app/src/ui/onboarding_screen.dart';
 import 'package:crossconnect_app/src/ui/pair_sheet.dart';
 import 'package:crossconnect_app/src/ui/settings_screen.dart';
 import 'package:crossconnect_app/src/ui/widgets/planned_tabs_data.dart';
+import 'package:crossconnect_app/src/ui/widgets/shell_states.dart';
 import 'package:material_ui/material_ui.dart';
 
 /// Adaptive Phase 1 application shell (`NavigationRail` on desktop/tablet,
@@ -37,19 +39,36 @@ class _CrossConnectShellState extends State<CrossConnectShell> {
   );
   HealthStatus? _health;
   String? _loadError;
+  bool _serviceStopped = false;
+  bool _pairSheetOpen = false;
+  String? _queuedPairUri;
   StreamSubscription<CcRuntimeSnapshot>? _sub;
 
   @override
   void initState() {
     super.initState();
+    CrossConnectHostChannel.setPairUriHandler(_handleIncomingPairUri);
     _bootstrap();
   }
 
   @override
   void dispose() {
+    CrossConnectHostChannel.clearHandler();
     _sub?.cancel();
     _snapshotNotifier.dispose();
     super.dispose();
+  }
+
+  void _handleIncomingPairUri(String uri) {
+    if (!mounted) {
+      return;
+    }
+    final snap = _snapshot;
+    if (snap == null || !snap.local.onboardingCompleted) {
+      _queuedPairUri = uri;
+      return;
+    }
+    _openPair(initialUri: uri);
   }
 
   void _setSnapshot(CcRuntimeSnapshot next) {
@@ -66,8 +85,15 @@ class _CrossConnectShellState extends State<CrossConnectShell> {
   }
 
   Future<void> _bootstrap() async {
-    setState(() => _loadError = null);
+    final restarting = _serviceStopped;
+    setState(() {
+      _loadError = null;
+      _serviceStopped = false;
+    });
     try {
+      if (restarting) {
+        await CrossConnectHostChannel.restartServiceIfSupported();
+      }
       final health = await widget.client.loadHealth();
       final snap = await widget.client.init(
         dataDir: widget.defaultDataDir,
@@ -92,7 +118,29 @@ class _CrossConnectShellState extends State<CrossConnectShell> {
             setState(() => _loadError = '$err');
           }
         },
+        onDone: () {
+          if (mounted) {
+            setState(() {
+              _serviceStopped = true;
+              _loadError =
+                  'Background service stopped. Tap Retry to reconnect.';
+            });
+          }
+        },
       );
+      final pendingUri =
+          _queuedPairUri ??
+          await CrossConnectHostChannel.markHostReadyAndTakePendingPairUri();
+      if (pendingUri != null && mounted) {
+        if (snap.local.onboardingCompleted) {
+          _queuedPairUri = null;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) _openPair(initialUri: pendingUri);
+          });
+        } else {
+          _queuedPairUri = pendingUri;
+        }
+      }
     } catch (err) {
       if (mounted) {
         setState(() => _loadError = '$err');
@@ -112,7 +160,9 @@ class _CrossConnectShellState extends State<CrossConnectShell> {
     }
   }
 
-  void _openPair({String? initialAddr}) {
+  void _openPair({String? initialAddr, String? initialUri}) {
+    if (_pairSheetOpen) return;
+    _pairSheetOpen = true;
     var didConfirm = false;
     showModalBottomSheet<void>(
       context: context,
@@ -122,15 +172,13 @@ class _CrossConnectShellState extends State<CrossConnectShell> {
         valueListenable: _snapshotNotifier,
         builder: (ctx, liveSnap, _) {
           final snap = liveSnap ?? _snapshot;
-          if (snap == null) {
-            return const SizedBox.shrink();
-          }
+          if (snap == null) return const SizedBox.shrink();
           final cameraStatus = snap.permissions.items
               .firstWhere(
                 (i) => i.id == 'camera',
                 orElse: () => const CcPermissionItem(
                   id: 'camera',
-                  label: 'Camera',
+                  label: 'Camera (QR Scan)',
                   status: 'not_determined',
                   requiredPhase: 1,
                   explanation: '',
@@ -142,6 +190,8 @@ class _CrossConnectShellState extends State<CrossConnectShell> {
             pendingPair: snap.pendingPair,
             cameraPermissionStatus: cameraStatus,
             initialAddr: initialAddr,
+            initialUri: initialUri,
+            autoSubmitUri: false,
             onStartQr: widget.client.startQrPairing,
             onStartPin: widget.client.startPinPairing,
             onJoinQr: widget.client.joinQrPairing,
@@ -166,6 +216,7 @@ class _CrossConnectShellState extends State<CrossConnectShell> {
         },
       ),
     ).whenComplete(() {
+      _pairSheetOpen = false;
       if (!didConfirm) {
         unawaited(widget.client.cancelPairing().catchError((Object _) {}));
       }
@@ -204,26 +255,8 @@ class _CrossConnectShellState extends State<CrossConnectShell> {
   }
 
   Future<void> _confirmAndRevoke(CcPeerSummary peer) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Unpair ${peer.displayName}?'),
-        content: const Text(
-          'This immediately deletes the pinned certificate and closes active QUIC connections.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Unpair'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true) {
+    final confirmed = await showUnpairPeerDialog(context, peer.displayName);
+    if (!confirmed) {
       return;
     }
     try {
@@ -237,32 +270,7 @@ class _CrossConnectShellState extends State<CrossConnectShell> {
   @override
   Widget build(BuildContext context) {
     if (_loadError != null) {
-      return Scaffold(
-        appBar: AppBar(title: const Text('CrossConnect')),
-        body: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              mainAxisSize: .min,
-              children: [
-                const ExcludeSemantics(
-                  child: Icon(Icons.error_outline, size: 40),
-                ),
-                const SizedBox(height: 12),
-                Semantics(
-                  liveRegion: true,
-                  child: Text(
-                    'Core unavailable: $_loadError',
-                    textAlign: .center,
-                  ),
-                ),
-                const SizedBox(height: 16),
-                FilledButton(onPressed: _bootstrap, child: const Text('Retry')),
-              ],
-            ),
-          ),
-        ),
-      );
+      return CoreUnavailableScaffold(message: _loadError!, onRetry: _bootstrap);
     }
 
     final snap = _snapshot;
@@ -284,6 +292,13 @@ class _CrossConnectShellState extends State<CrossConnectShell> {
         onComplete: (name) async {
           await widget.client.completeOnboarding(name);
           await _reloadSnapshot();
+          final queued = _queuedPairUri;
+          _queuedPairUri = null;
+          if (queued != null && mounted) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted) _openPair(initialUri: queued);
+            });
+          }
         },
       );
     }

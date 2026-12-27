@@ -72,9 +72,26 @@ pub(super) fn notify_status_changed() {
         .call_static_method(cls, "onNativeStatusChanged", "()V", &[])
         .is_err()
     {
-        clear_jni_exception(&mut env);
-        // Disable repeated lookups cleanly if the Kotlin companion method is absent.
-        STATUS_HOOK_ABSENT.store(true, Ordering::Relaxed);
+        let is_missing_method = match env.exception_occurred() {
+            Ok(exc) if !exc.is_null() => {
+                let _ = env.exception_clear();
+                match env.is_instance_of(&exc, "java/lang/NoSuchMethodError") {
+                    Ok(flag) => flag,
+                    Err(_) => {
+                        clear_jni_exception(&mut env);
+                        false
+                    }
+                }
+            }
+            _ => {
+                clear_jni_exception(&mut env);
+                false
+            }
+        };
+        if is_missing_method {
+            // Only disable permanently when the Kotlin companion method is genuinely absent.
+            STATUS_HOOK_ABSENT.store(true, Ordering::Relaxed);
+        }
     }
 }
 

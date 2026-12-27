@@ -1,9 +1,11 @@
 import 'package:crossconnect_app/src/state/models.dart';
 import 'package:crossconnect_app/src/ui/widgets/pair_role_and_confirm.dart';
+import 'package:crossconnect_app/src/ui/widgets/pair_scanner_widget.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
-/// Formats an IP literal + UDP port as `IP:port` (bracketing IPv6 literals).
+/// Formats an IP literal + UDP port as `IP:port` (bracketing IPv6 literals,
+/// including IPv4-mapped IPv6 addresses such as `::ffff:192.0.2.1`).
 String formatPairingEndpoint(String rawAddr, int port) {
   final trimmed = rawAddr.trim();
   if (trimmed.startsWith('[')) {
@@ -12,11 +14,12 @@ String formatPairingEndpoint(String rawAddr, int port) {
       return '${trimmed.substring(0, end + 1)}:$port';
     }
   }
-  if (trimmed.contains(':') && !trimmed.contains('.')) {
+  final colonCount = ':'.allMatches(trimmed).length;
+  if (colonCount > 1) {
     return '[$trimmed]:$port';
   }
-  if (trimmed.contains(':') && trimmed.contains('.')) {
-    final host = trimmed.substring(0, trimmed.lastIndexOf(':'));
+  if (colonCount == 1) {
+    final host = trimmed.substring(0, trimmed.indexOf(':'));
     return '$host:$port';
   }
   return '$trimmed:$port';
@@ -92,8 +95,8 @@ class ShowQrTab extends StatelessWidget {
   }
 }
 
-/// Manual QR URI paste / camera-denied fallback tab.
-class ScanQrTab extends StatelessWidget {
+/// QR scanner (`mobile_scanner`, `ADR-017`) with manual URI paste fallback.
+class ScanQrTab extends StatefulWidget {
   const ScanQrTab({
     super.key,
     required this.cameraPermissionStatus,
@@ -110,8 +113,21 @@ class ScanQrTab extends StatelessWidget {
   final VoidCallback onSubmit;
 
   @override
+  State<ScanQrTab> createState() => _ScanQrTabState();
+}
+
+class _ScanQrTabState extends State<ScanQrTab> {
+  bool _scannerOpen = false;
+
+  void _onScannedUri(String uri) {
+    widget.controller.text = uri;
+    setState(() => _scannerOpen = false);
+    widget.onSubmit();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final camDenied = cameraPermissionStatus == 'denied';
+    final camDenied = widget.cameraPermissionStatus == 'denied';
     return Column(
       crossAxisAlignment: .stretch,
       children: [
@@ -126,7 +142,7 @@ class ScanQrTab extends StatelessWidget {
                     'Camera permission denied. Enter the pairing URI manually or grant camera access in Settings.',
                   ),
                   TextButton(
-                    onPressed: onOpenCameraSettings,
+                    onPressed: widget.onOpenCameraSettings,
                     child: const Text('Open Settings'),
                   ),
                 ],
@@ -135,13 +151,30 @@ class ScanQrTab extends StatelessWidget {
           ),
           const SizedBox(height: 12),
         ],
+        if (_scannerOpen) ...[
+          PairQrScannerView(
+            onValidUri: _onScannedUri,
+            onClose: () => setState(() => _scannerOpen = false),
+            onOpenSettings: widget.onOpenCameraSettings,
+          ),
+          const SizedBox(height: 12),
+        ] else ...[
+          OutlinedButton.icon(
+            onPressed: widget.busy
+                ? null
+                : () => setState(() => _scannerOpen = true),
+            icon: const Icon(Icons.qr_code_scanner),
+            label: const Text('Scan QR with Camera'),
+          ),
+          const SizedBox(height: 12),
+        ],
         const Text(
-          'Enter the pairing code URI (`cc://pair/v1?...`) shown on the other device. '
-          'Live camera viewfinder scanning attaches when camera hardware is tested.',
+          'Scan a CrossConnect QR code with your camera, open it in Google Lens, '
+          'or paste the pairing URI (`cc://pair/v1?...`) below.',
         ),
         const SizedBox(height: 12),
         TextField(
-          controller: controller,
+          controller: widget.controller,
           decoration: const InputDecoration(
             labelText: 'QR pairing URI',
             hintText: 'cc://pair/v1?...',
@@ -150,7 +183,7 @@ class ScanQrTab extends StatelessWidget {
         ),
         const SizedBox(height: 12),
         FilledButton(
-          onPressed: busy ? null : onSubmit,
+          onPressed: widget.busy ? null : widget.onSubmit,
           child: const Text('Connect with QR Code'),
         ),
       ],

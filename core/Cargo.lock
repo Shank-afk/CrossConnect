@@ -223,6 +223,7 @@ dependencies = [
  "cc-protocol",
  "hkdf",
  "hmac",
+ "if-addrs",
  "mdns-sd",
  "prost",
  "quinn",

@@ -181,7 +181,7 @@ pub fn default_permission_snapshot(os_name: &str) -> PermissionStatusSnapshot {
                     label: "Camera (QR Scan)".to_owned(),
                     state: PermissionState::NotDetermined,
                     required_phase: 1,
-                    explanation: "Requested only when you tap Scan QR. Manual URI/IP entry works without camera access.".to_owned(),
+                    explanation: "Requested only when you tap Scan QR with Camera. URI paste and 6-digit PIN work without camera access.".to_owned(),
                 },
                 PermissionEntry {
                     target: PermissionTarget::BatteryOptimization,

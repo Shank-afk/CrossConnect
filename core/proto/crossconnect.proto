@@ -125,6 +125,7 @@ message DeviceInfo {
   string app_version = 5;
   uint32 protocol_version = 6;
   DeviceCapabilities capabilities = 7;
+  uint32 app_quic_port = 8; // Listening crossconnect/1 UDP port (0 = default 48900)
 }
 
 message DeviceCapabilities {

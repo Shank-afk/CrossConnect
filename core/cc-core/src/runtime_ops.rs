@@ -1,7 +1,9 @@
 //! Pairing, revocation, identity rotation, and permission/control operations on [`CoreRuntime`].
 
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use cc_net::PairedPeerRecord;
 use cc_net::identity::DeviceIdentity;
@@ -205,7 +207,9 @@ impl CoreRuntime {
             local_info: self.local_device_info_proto(),
             store: self.store.clone(),
             pairing: self.pairing.clone(),
-            on_paired: Arc::new(move |record| rt_paired.persist_and_pin_peer(record)),
+            on_paired: Arc::new(move |record, peer_ip, is_initiator| {
+                rt_paired.persist_and_pin_peer(record, peer_ip, is_initiator)
+            }),
             on_pair_window: Arc::new(move |open, port| {
                 rt_window.set_pairing_window_state(open, port);
             }),
@@ -216,22 +220,59 @@ impl CoreRuntime {
         }
     }
 
-    fn persist_and_pin_peer(&self, record: PairedPeerRecord) -> Result<(), String> {
-        let _guard = self
-            .trust_lock
-            .lock()
-            .map_err(|_| "trust lock poisoned".to_owned())?;
-        let display = sanitize_remote_name(&record.remote_device_info.display_name, record.peer_id);
-        let os_kind = record.remote_device_info.os_kind();
-        self.store
-            .upsert_paired_peer(&record, &display, os_kind, now_unix_ms())
-            .map_err(|err| format!("failed to persist paired peer: {err}"))?;
-        self.transport
-            .pins()
-            .upsert(record.peer_id, record.cert_hash)
-            .map_err(|err| format!("failed to pin paired peer certificate: {err}"))?;
-        if let Ok(mut map) = self.nearby_peers.lock() {
-            map.retain(|_, v| v.pairing_open || v.peer_id_hint != record.peer_id.short_hex());
+    fn persist_and_pin_peer(
+        self: &Arc<Self>,
+        record: PairedPeerRecord,
+        peer_ip: Option<IpAddr>,
+        is_initiator: bool,
+    ) -> Result<(), String> {
+        let peer_id = record.peer_id;
+        let app_port = u16::try_from(record.remote_device_info.app_quic_port)
+            .ok()
+            .filter(|&p| p != 0)
+            .unwrap_or(cc_protocol::DEFAULT_QUIC_PORT);
+        {
+            let _guard = self
+                .trust_lock
+                .lock()
+                .map_err(|_| "trust lock poisoned".to_owned())?;
+            let display = sanitize_remote_name(&record.remote_device_info.display_name, peer_id);
+            let os_kind = record.remote_device_info.os_kind();
+            self.store
+                .upsert_paired_peer(&record, &display, os_kind, now_unix_ms())
+                .map_err(|err| format!("failed to persist paired peer: {err}"))?;
+            self.transport
+                .pins()
+                .upsert(peer_id, record.cert_hash)
+                .map_err(|err| format!("failed to pin paired peer certificate: {err}"))?;
+            if let Ok(mut map) = self.nearby_peers.lock() {
+                map.retain(|_, v| v.pairing_open || v.peer_id_hint != peer_id.short_hex());
+            }
+        }
+        // Immediately establish crossconnect/1 so freshly paired peers flip Online
+        // without waiting for mDNS (essential on multicast-filtered Wi-Fi routers).
+        if let Some(raw_ip) = peer_ip {
+            let ip = match raw_ip {
+                IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(raw_ip, IpAddr::V4),
+                other => other,
+            };
+            let target = SocketAddr::new(ip, app_port);
+            let rt = self.clone();
+            self.tokio_handle.spawn(async move {
+                if !is_initiator {
+                    tokio::time::sleep(Duration::from_millis(350)).await;
+                }
+                let already_online = rt.active_peers.lock().ok().is_some_and(|m| {
+                    m.get(&peer_id).is_some_and(|s| {
+                        s.conns
+                            .iter()
+                            .any(|c| c.connection().close_reason().is_none())
+                    })
+                });
+                if !already_online {
+                    let _ = rt.connect_peer(target).await;
+                }
+            });
         }
         Ok(())
     }

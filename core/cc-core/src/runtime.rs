@@ -122,8 +122,9 @@ pub fn init_global_runtime(data_dir: &str, default_name: &str) -> Result<Arc<Cor
     Ok(rt)
 }
 
-/// Stops and clears the global [`CoreRuntime`].
+/// Stops and clears the global [`CoreRuntime`], serialized with initialization.
 pub fn shutdown_global_runtime() {
+    let _init_guard = GLOBAL_INIT_LOCK.lock();
     let existing = GLOBAL_RUNTIME.lock().ok().and_then(|mut g| g.take());
     if let Some(rt) = existing {
         rt.shutdown();
