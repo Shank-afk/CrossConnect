@@ -1,7 +1,7 @@
 //! Bounded pairing endpoint management and responder confirmation coordination.
 
 use std::collections::HashMap;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -20,9 +20,10 @@ use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
 use crate::api_types::{PeerRoleDto, PendingPairDto, PinOfferDto, QrOfferDto};
-use crate::runtime_addr::local_advertise_addrs;
 use crate::runtime_identity::sanitize_remote_name;
-use crate::runtime_pairing_init::{format_pin_grouped, map_pair_net_error, os_proto_to_dto};
+use crate::runtime_pairing_init::{
+    candidate_addrs_for_bind, format_pin_grouped, map_pair_net_error, os_proto_to_dto,
+};
 use crate::store::{Store, now_unix_ms};
 
 /// Hard ceiling on concurrently accepted `crossconnect-pair/1` tasks.
@@ -107,7 +108,7 @@ pub(crate) fn new_request_id() -> String {
 }
 
 pub(crate) type OnPairedCallback =
-    Arc<dyn Fn(PairedPeerRecord, Option<IpAddr>, bool) -> Result<(), String> + Send + Sync>;
+    Arc<dyn Fn(PairedPeerRecord, Option<SocketAddr>, bool) -> Result<(), String> + Send + Sync>;
 
 pub(crate) struct PairingHostContext {
     pub(crate) identity: DeviceIdentity,
@@ -221,14 +222,6 @@ pub(crate) async fn open_pin_session(
     })
 }
 
-fn candidate_addrs_for_bind(bind_ip: IpAddr) -> Vec<IpAddr> {
-    if bind_ip.is_loopback() {
-        vec![bind_ip]
-    } else {
-        local_advertise_addrs()
-    }
-}
-
 async fn run_pair_accept_loop(
     ep: Arc<PairingEndpoint>,
     kind: ActivePairKind,
@@ -292,12 +285,12 @@ async fn run_pair_accept_loop(
                     .await
                 }
             };
-            let peer_ip = conn.remote_address().ip();
+            let peer_addr = conn.remote_address();
             conn.close(VarInt::from_u32(0), b"done");
 
             match res {
                 Ok(record) => {
-                    let persist_res = on_paired(record, Some(peer_ip), false);
+                    let persist_res = on_paired(record, Some(peer_addr), false);
                     let mut guard = pairing.lock().await;
                     match persist_res {
                         Ok(()) => {

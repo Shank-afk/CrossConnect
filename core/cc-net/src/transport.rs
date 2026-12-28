@@ -22,8 +22,8 @@ use crate::tls::{
 
 pub use crate::peer_conn::{PING_TIMEOUT, PeerConnection, clamp_datagram_size};
 pub use crate::transport_pair::{
-    connect_pair_pin, connect_pair_pin_with_ip, connect_pair_qr, connect_pair_qr_any,
-    connect_pair_qr_any_with_ip,
+    connect_pair_pin, connect_pair_pin_with_addr, connect_pair_qr, connect_pair_qr_any,
+    connect_pair_qr_any_with_addr,
 };
 
 /// Environment variable overriding [`DEFAULT_QUIC_PORT`].

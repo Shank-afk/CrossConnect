@@ -8,13 +8,14 @@ use cc_net::NetError;
 use cc_net::identity::CertHash;
 use cc_net::pairing_pin::PairingPin;
 use cc_net::pairing_qr::{ValidatedQrOffer, decode_qr_uri};
-use cc_net::transport::{connect_pair_pin_with_ip, connect_pair_qr_any_with_ip};
+use cc_net::transport::{connect_pair_pin_with_addr, connect_pair_qr_any_with_addr};
 use cc_protocol::identity::PeerId;
 use cc_protocol::state::{PIN_MAX_ATTEMPTS, PairingMode};
 use cc_protocol::wire::proto;
 use tokio::sync::{Mutex, oneshot};
 
 use crate::api_types::{OsKindDto, PairingStatusDto, PendingPairDto};
+use crate::runtime_addr::local_advertise_addrs;
 use crate::runtime_pairing::{PairingHostContext, PairingState, request_local_confirmation};
 
 const QR_PER_ADDR_TIMEOUT: Duration = Duration::from_secs(3);
@@ -184,7 +185,7 @@ async fn start_initiator_pair(
         };
 
         let result = if let Some(offer) = qr_offer {
-            connect_pair_qr_any_with_ip(
+            connect_pair_qr_any_with_addr(
                 &task_ctx.identity,
                 &targets,
                 &offer,
@@ -195,7 +196,7 @@ async fn start_initiator_pair(
             .await
         } else if let Some(pin_val) = pin {
             if let Some(&target) = targets.first() {
-                connect_pair_pin_with_ip(
+                connect_pair_pin_with_addr(
                     &task_ctx.identity,
                     target,
                     &pin_val,
@@ -211,8 +212,8 @@ async fn start_initiator_pair(
         };
 
         match result {
-            Ok((record, peer_ip)) => {
-                if let Err(err) = (task_ctx.on_paired)(record, Some(peer_ip), true) {
+            Ok((record, peer_addr)) => {
+                if let Err(err) = (task_ctx.on_paired)(record, Some(peer_addr), true) {
                     let mut guard = task_ctx.pairing.lock().await;
                     guard.last_error = Some(("PERSIST_ERROR".to_owned(), err));
                 }
@@ -271,4 +272,12 @@ pub(crate) const fn os_proto_to_dto(os: proto::OsKind) -> OsKindDto {
 
 pub(crate) const fn default_bind_ip() -> IpAddr {
     IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+}
+
+pub(crate) fn candidate_addrs_for_bind(bind_ip: IpAddr) -> Vec<IpAddr> {
+    if bind_ip.is_loopback() {
+        vec![bind_ip]
+    } else {
+        local_advertise_addrs()
+    }
 }

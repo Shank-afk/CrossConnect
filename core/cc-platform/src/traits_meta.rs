@@ -27,7 +27,7 @@ pub enum PermissionTarget {
     ScreenRecording,
     /// Android 13+ Foreground Service notifications (`POST_NOTIFICATIONS`).
     Notifications,
-    /// Android Camera (QR scanning, requested only on demand).
+    /// Camera (QR scanning on macOS/Android, requested only on demand).
     Camera,
     /// Android battery optimization exemption for screen-off survival.
     BatteryOptimization,

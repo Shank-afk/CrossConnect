@@ -139,6 +139,13 @@ pub fn default_permission_snapshot(os_name: &str) -> PermissionStatusSnapshot {
                     explanation: "Needed on macOS 15+ to discover nearby devices over mDNS and connect over LAN UDP.".to_owned(),
                 },
                 PermissionEntry {
+                    target: PermissionTarget::Camera,
+                    label: "Camera (QR Scan)".to_owned(),
+                    state: PermissionState::NotDetermined,
+                    required_phase: 1,
+                    explanation: "Requested only when you tap Scan QR with Camera. URI paste and 6-digit PIN work without camera access.".to_owned(),
+                },
+                PermissionEntry {
                     target: PermissionTarget::Accessibility,
                     label: "Accessibility".to_owned(),
                     state: PermissionState::NotDetermined,

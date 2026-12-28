@@ -229,7 +229,15 @@ impl CoreRuntime {
         }
         let rt = self.clone();
         self.tokio_handle.spawn(async move {
-            let _ = rt.connect_peer(addr).await;
+            if let Err(err) = rt.connect_peer(addr).await {
+                warn!(
+                    subsystem = "mdns",
+                    event = "mdns_dial_failed",
+                    peer_id = %peer_id.short_hex(),
+                    quic_port = addr.port(),
+                    "mDNS auto-reconnect dial failed: {err}"
+                );
+            }
         });
     }
 }

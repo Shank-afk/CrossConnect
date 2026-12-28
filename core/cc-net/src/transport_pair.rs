@@ -54,7 +54,7 @@ where
     F: FnOnce(proto::DeviceInfo, PeerId, CertHash) -> Fut,
     Fut: Future<Output = Option<PeerRole>>,
 {
-    connect_pair_qr_any_with_ip(
+    connect_pair_qr_any_with_addr(
         identity,
         addrs,
         offer,
@@ -66,15 +66,16 @@ where
     .map(|(record, _)| record)
 }
 
-/// Same as [`connect_pair_qr_any`], returning the reachable responder IP for post-pair dialing.
-pub async fn connect_pair_qr_any_with_ip<F, Fut>(
+/// Same as [`connect_pair_qr_any`], returning the reachable responder address
+/// (preserving any IPv6 `scope_id`) for post-pair dialing.
+pub async fn connect_pair_qr_any_with_addr<F, Fut>(
     identity: &DeviceIdentity,
     addrs: &[SocketAddr],
     offer: &ValidatedQrOffer,
     local_info: &proto::DeviceInfo,
     per_addr_timeout: Duration,
     approve: F,
-) -> Result<(PairedPeerRecord, IpAddr), NetError>
+) -> Result<(PairedPeerRecord, SocketAddr), NetError>
 where
     F: FnOnce(proto::DeviceInfo, PeerId, CertHash) -> Fut,
     Fut: Future<Output = Option<PeerRole>>,
@@ -121,11 +122,11 @@ where
     let Some((endpoint, conn)) = connected else {
         return Err(last_err);
     };
-    let peer_ip = conn.remote_address().ip();
+    let peer_addr = conn.remote_address();
     let res = run_qr_pair_initiator(&conn, offer, local_info, approve).await;
     conn.close(VarInt::from_u32(0), b"done");
     endpoint.close(VarInt::from_u32(0), b"done");
-    res.map(|record| (record, peer_ip))
+    res.map(|record| (record, peer_addr))
 }
 
 /// Connects to a pairing responder over ephemeral mTLS and executes SPAKE2 PIN pairing.
@@ -140,19 +141,20 @@ where
     F: FnOnce(proto::DeviceInfo, PeerId, CertHash) -> Fut,
     Fut: Future<Output = Option<PeerRole>>,
 {
-    connect_pair_pin_with_ip(identity, addr, pin, local_info, approve)
+    connect_pair_pin_with_addr(identity, addr, pin, local_info, approve)
         .await
         .map(|(record, _)| record)
 }
 
-/// Same as [`connect_pair_pin`], returning the responder IP for post-pair dialing.
-pub async fn connect_pair_pin_with_ip<F, Fut>(
+/// Same as [`connect_pair_pin`], returning the responder address
+/// (preserving any IPv6 `scope_id`) for post-pair dialing.
+pub async fn connect_pair_pin_with_addr<F, Fut>(
     identity: &DeviceIdentity,
     addr: SocketAddr,
     pin: &PairingPin,
     local_info: &proto::DeviceInfo,
     approve: F,
-) -> Result<(PairedPeerRecord, IpAddr), NetError>
+) -> Result<(PairedPeerRecord, SocketAddr), NetError>
 where
     F: FnOnce(proto::DeviceInfo, PeerId, CertHash) -> Fut,
     Fut: Future<Output = Option<PeerRole>>,
@@ -164,11 +166,11 @@ where
         .map_err(|err| NetError::Transport(format!("PIN connect failed: {err}")))?
         .await
         .map_err(|err| NetError::Transport(format!("PIN TLS handshake failed: {err}")))?;
-    let peer_ip = conn.remote_address().ip();
+    let peer_addr = conn.remote_address();
     let res = run_pin_pair_initiator(&conn, identity.cert_hash(), pin, local_info, approve).await;
     conn.close(VarInt::from_u32(0), b"done");
     endpoint.close(VarInt::from_u32(0), b"done");
-    res.map(|record| (record, peer_ip))
+    res.map(|record| (record, peer_addr))
 }
 
 fn ephemeral_client_endpoint(

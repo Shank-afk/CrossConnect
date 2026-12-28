@@ -1,6 +1,6 @@
 //! Pairing, revocation, identity rotation, and permission/control operations on [`CoreRuntime`].
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, SocketAddr, SocketAddrV6};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -207,8 +207,8 @@ impl CoreRuntime {
             local_info: self.local_device_info_proto(),
             store: self.store.clone(),
             pairing: self.pairing.clone(),
-            on_paired: Arc::new(move |record, peer_ip, is_initiator| {
-                rt_paired.persist_and_pin_peer(record, peer_ip, is_initiator)
+            on_paired: Arc::new(move |record, peer_addr, is_initiator| {
+                rt_paired.persist_and_pin_peer(record, peer_addr, is_initiator)
             }),
             on_pair_window: Arc::new(move |open, port| {
                 rt_window.set_pairing_window_state(open, port);
@@ -223,7 +223,7 @@ impl CoreRuntime {
     fn persist_and_pin_peer(
         self: &Arc<Self>,
         record: PairedPeerRecord,
-        peer_ip: Option<IpAddr>,
+        peer_addr: Option<SocketAddr>,
         is_initiator: bool,
     ) -> Result<(), String> {
         let peer_id = record.peer_id;
@@ -251,12 +251,8 @@ impl CoreRuntime {
         }
         // Immediately establish crossconnect/1 so freshly paired peers flip Online
         // without waiting for mDNS (essential on multicast-filtered Wi-Fi routers).
-        if let Some(raw_ip) = peer_ip {
-            let ip = match raw_ip {
-                IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(raw_ip, IpAddr::V4),
-                other => other,
-            };
-            let target = SocketAddr::new(ip, app_port);
+        if let Some(raw_addr) = peer_addr {
+            let target = post_pair_target_addr(raw_addr, app_port);
             let rt = self.clone();
             self.tokio_handle.spawn(async move {
                 if !is_initiator {
@@ -269,11 +265,67 @@ impl CoreRuntime {
                             .any(|c| c.connection().close_reason().is_none())
                     })
                 });
-                if !already_online {
-                    let _ = rt.connect_peer(target).await;
+                if !already_online && let Err(err) = rt.connect_peer(target).await {
+                    warn!(
+                        subsystem = "pair",
+                        event = "post_pair_dial_failed",
+                        peer_id = %peer_id.short_hex(),
+                        quic_port = target.port(),
+                        "post-pair direct dial failed: {err}"
+                    );
                 }
             });
         }
         Ok(())
+    }
+}
+
+fn post_pair_target_addr(raw_addr: SocketAddr, app_port: u16) -> SocketAddr {
+    match raw_addr {
+        SocketAddr::V4(v4) => SocketAddr::new(IpAddr::V4(*v4.ip()), app_port),
+        SocketAddr::V6(v6) => v6.ip().to_ipv4_mapped().map_or_else(
+            || SocketAddr::V6(SocketAddrV6::new(*v6.ip(), app_port, 0, v6.scope_id())),
+            |v4| SocketAddr::new(IpAddr::V4(v4), app_port),
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::post_pair_target_addr;
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
+
+    #[test]
+    fn post_pair_target_preserves_scope_id_and_unmaps_v4() {
+        let v4 = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 8)), 51234);
+        assert_eq!(
+            post_pair_target_addr(v4, 48900),
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 8)), 48900)
+        );
+
+        let mapped = SocketAddr::V6(SocketAddrV6::new(
+            Ipv4Addr::new(192, 168, 1, 2).to_ipv6_mapped(),
+            51234,
+            7,
+            3,
+        ));
+        assert_eq!(
+            post_pair_target_addr(mapped, 48900),
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 2)), 48900)
+        );
+
+        let ll = SocketAddr::V6(SocketAddrV6::new(
+            Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1),
+            51234,
+            9,
+            14,
+        ));
+        let expected_ll = SocketAddr::V6(SocketAddrV6::new(
+            Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1),
+            48900,
+            0,
+            14,
+        ));
+        assert_eq!(post_pair_target_addr(ll, 48900), expected_ll);
     }
 }

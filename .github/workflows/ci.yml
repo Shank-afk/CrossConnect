@@ -1,6 +1,6 @@
 # CrossConnect CI — Strict Automated Quality Gates
 # Note: Rust and Flutter jobs auto-activate once core/Cargo.toml and app/pubspec.yaml exist.
-# Phase 1+ TODO: add macos-latest (Swift/Xcode) and Android Gradle CI jobs once native shims land.
+# Phase 2+ TODO: add macos-latest (Swift/Xcode) and Android Gradle/R8 CI jobs once validated on GitHub Actions.
 # Note: gitleaks-action works free on public repos; private org repos may require GITLEAKS_LICENSE.
 
 name: CrossConnect Quality Gates
@@ -58,7 +58,7 @@ jobs:
       - name: Unit & integration tests
         if: steps.check.outputs.exists == 'true'
         working-directory: core
-        run: cargo test --workspace
+        run: cargo test --workspace -- --test-threads=1
       - name: Dependency security audit
         if: steps.check.outputs.exists == 'true'
         uses: rustsec/audit-check@v2
@@ -101,3 +101,26 @@ jobs:
         if: steps.check.outputs.exists == 'true'
         working-directory: app
         run: flutter test
+
+  source-line-limit:
+    name: Standards — Source File Line Limit (<= 400)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check hand-written source files (warn > 380, fail > 400)
+        run: |
+          set -euo pipefail
+          status=0
+          while IFS= read -r file; do
+            case "$file" in
+              */frb_generated.*|app/lib/src/rust/*|*_tests.rs|*/tests.rs|*/tests/*.rs|*_test.dart) continue ;;
+            esac
+            lines="$(wc -l < "$file" | tr -d ' ')"
+            if [ "$lines" -gt 400 ]; then
+              echo "::error file=$file::$file has $lines lines (limit 400; standards.config)"
+              status=1
+            elif [ "$lines" -gt 380 ]; then
+              echo "::warning file=$file::$file has $lines lines (approaching 400-line limit)"
+            fi
+          done < <(git ls-files '*.rs' '*.dart' '*.kt' '*.swift')
+          exit "$status"

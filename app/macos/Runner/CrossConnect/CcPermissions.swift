@@ -1,3 +1,4 @@
+import AVFoundation
 import AppKit
 import ApplicationServices
 import CoreGraphics
@@ -29,8 +30,20 @@ final class CcPermissions {
     }
     // macOS provides no non-prompting read-only Local Network TCC preflight API.
     let localNetwork = "not_determined"
+    let camera: String
+    switch AVCaptureDevice.authorizationStatus(for: .video) {
+    case .authorized:
+      camera = "granted"
+    case .denied, .restricted:
+      camera = "denied"
+    case .notDetermined:
+      camera = "not_determined"
+    @unknown default:
+      camera = "not_determined"
+    }
     return [
       "local_network=\(localNetwork)",
+      "camera=\(camera)",
       "accessibility=\(accessibility)",
       "input_monitoring=\(inputMonitoring)",
       "screen_recording=\(screenRecording)",
@@ -43,6 +56,8 @@ final class CcPermissions {
     switch targetId {
     case "local_network":
       pane = "Privacy_LocalNetwork"
+    case "camera":
+      pane = "Privacy_Camera"
     case "accessibility":
       pane = "Privacy_Accessibility"
     case "input_monitoring":
