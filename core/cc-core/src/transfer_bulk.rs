@@ -113,7 +113,7 @@ pub(crate) async fn handle_incoming_file_bulk(
     let started = Instant::now();
     let mut aborted = false;
 
-    while remaining > 0 {
+    while remaining > 0 && !aborted {
         if cancel_flag.load(Ordering::Acquire) {
             aborted = true;
             break;
@@ -350,6 +350,7 @@ pub(crate) async fn stream_reader_over_bulk(
             debug!(
                 subsystem = "storage",
                 event = "bulk_send_stats",
+                peer_id = %conn.peer_id().short_hex(),
                 bytes_per_sec = rate,
                 rtt_ms = u64::try_from(s.rtt.as_millis()).unwrap_or(u64::MAX),
                 cwnd = s.cwnd,

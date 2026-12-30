@@ -9,6 +9,39 @@ use std::time::{Duration, Instant};
 use cc_protocol::identity::PeerId;
 use cc_protocol::wire::proto;
 
+use crate::store::Store;
+
+/// Validates an incoming `UploadInit` `event_id` against persisted SQLite history.
+///
+/// Fails closed on DB errors and rejects collisions against `Download` rows, other peers'
+/// rows, or already-terminal `Upload` rows while permitting resumable same-peer uploads.
+pub(crate) fn verify_upload_event_owner(
+    store: &Store,
+    event_id: &str,
+    peer_id: PeerId,
+) -> Result<(), &'static str> {
+    match store.get_transfer_event(event_id) {
+        Ok(None) => Ok(()),
+        Ok(Some(existing)) => {
+            let resumable_upload = existing.direction == proto::TransferDirection::Upload
+                && existing.source_peer_id == peer_id
+                && existing.initiated_by_peer_id == peer_id
+                && matches!(
+                    existing.status,
+                    proto::TransferStatus::Queued
+                        | proto::TransferStatus::InProgress
+                        | proto::TransferStatus::Paused
+                );
+            if resumable_upload {
+                Ok(())
+            } else {
+                Err("event_id already used by another transfer or peer")
+            }
+        }
+        Err(_) => Err("unable to verify event_id ownership"),
+    }
+}
+
 /// Reservation created by `UploadInit` / `DownloadInit` before `FILE_BULK` arrives.
 #[derive(Debug, Clone)]
 pub struct PendingBulkTransfer {

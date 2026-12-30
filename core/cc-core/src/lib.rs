@@ -24,6 +24,8 @@ pub mod kvm_types;
 #[cfg(test)]
 mod phase2_audit_tests;
 #[cfg(test)]
+mod phase2_review_tests;
+#[cfg(test)]
 mod phase2_tests;
 pub mod runtime;
 pub mod runtime_addr;

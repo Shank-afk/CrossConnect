@@ -439,12 +439,10 @@ fn multi_chunk_screenshot_frame_fits_wire_limit() {
 #[test]
 fn kvm_router_caches_remap_flag_and_resets_on_panic() {
     let router = crate::kvm_router::KvmRouter::new();
+    let peer = cc_protocol::identity::PeerId::from_bytes([1u8; 32]);
     assert!(!router.controlling_remap_cmd_ctrl());
-    router.set_controlling_remap_cmd_ctrl(true);
-    assert!(router.controlling_remap_cmd_ctrl());
-    router.set_controlling_remap_cmd_ctrl(false);
+    assert!(!router.set_remap_if_controlling(peer, true));
     assert!(!router.controlling_remap_cmd_ctrl());
-    router.set_controlling_remap_cmd_ctrl(true);
     router.trigger_local_panic("test");
     assert!(!router.controlling_remap_cmd_ctrl());
 }

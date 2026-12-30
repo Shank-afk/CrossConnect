@@ -45,6 +45,8 @@ fn preserves_structured_bulk_stats_without_pin_redaction() {
             subsystem = "storage",
             event = "bulk_send_stats",
             bytes_per_sec = 24_190_000u64,
+            recv_bytes = 4_194_304u64,
+            send_bytes = 4_194_304u64,
             rtt_ms = 131u64,
             cwnd = 885_123u64,
             lost_packets = 12u64,
@@ -59,6 +61,8 @@ fn preserves_structured_bulk_stats_without_pin_redaction() {
     assert!(line.contains("cwnd=885123"));
     assert!(line.contains("sent_packets=104821"));
     assert!(line.contains("bytes_per_sec=24190000"));
+    assert!(line.contains("recv_bytes=4194304"));
+    assert!(line.contains("send_bytes=4194304"));
     assert!(line.contains("mtu=1452"));
     assert!(!line.contains("[redacted]"));
 }

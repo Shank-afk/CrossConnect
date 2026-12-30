@@ -53,10 +53,8 @@ impl CoreRuntime {
         } else {
             stored
         };
-        if self.kvm_router.controlling_peer() == Some(peer_id) {
-            self.kvm_router
-                .set_controlling_remap_cmd_ctrl(stored.permissions.remap_cmd_ctrl);
-        }
+        self.kvm_router
+            .set_remap_if_controlling(peer_id, stored.permissions.remap_cmd_ctrl);
         self.notify_changed();
         Ok(self.peer_to_dto(stored))
     }
@@ -199,6 +197,7 @@ impl CoreRuntime {
                 let live = st
                     .conns
                     .iter()
+                    .rev()
                     .find(|c| c.connection().close_reason().is_none())?;
                 Some((
                     PeerConnectionStateDto::Online,

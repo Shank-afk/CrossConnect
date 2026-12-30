@@ -280,10 +280,14 @@ class CcGestureEngine(
 
     private fun finishStrokeLocked(endX: Float, endY: Float, dur: Long) {
         val prev = activeStroke ?: run { mode = Mode.IDLE; return }
+        val gen = strokeGen
         val p = Path().apply { moveTo(lastEndX, lastEndY); lineTo(endX, endY) }
         activeStroke = null; mode = Mode.IDLE; pendingRelease = false
         runCatching { prev.continueStroke(p, 0L, dur, false) }.getOrNull()?.let { s ->
-            mainHandler.post { dispatch(s) }
+            mainHandler.post {
+                val stillValid = synchronized(lock) { gen == strokeGen }
+                if (stillValid) dispatch(s)
+            }
         }
     }
 

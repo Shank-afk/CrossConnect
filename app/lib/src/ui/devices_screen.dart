@@ -49,6 +49,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
   Timer? _apIsolationTimer;
   bool _showApIsolationHint = false;
   String? _failedReconnectPeerHex;
+  ScaffoldFeatureController<SnackBar, SnackBarClosedReason>? _reconnectSnackBar;
 
   @override
   void initState() {
@@ -69,11 +70,15 @@ class _DevicesScreenState extends State<DevicesScreen> {
           (p) => p.peerIdHex == hex && p.state == .online,
         )) {
       _failedReconnectPeerHex = null;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).hideCurrentSnackBar();
-        }
-      });
+      final bar = _reconnectSnackBar;
+      _reconnectSnackBar = null;
+      if (bar != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) {
+            bar.close();
+          }
+        });
+      }
     }
   }
 
@@ -113,7 +118,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
     } catch (err) {
       if (mounted) {
         _failedReconnectPeerHex = peer.peerIdHex;
-        ScaffoldMessenger.of(context).showSnackBar(
+        final controller = ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('Reconnect failed: $err'),
             action: SnackBarAction(
@@ -121,6 +126,14 @@ class _DevicesScreenState extends State<DevicesScreen> {
               onPressed: _showAddByIpDialog,
             ),
           ),
+        );
+        _reconnectSnackBar = controller;
+        unawaited(
+          controller.closed.then((_) {
+            if (identical(_reconnectSnackBar, controller)) {
+              _reconnectSnackBar = null;
+            }
+          }),
         );
       }
     }

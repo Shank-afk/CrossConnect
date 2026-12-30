@@ -50,10 +50,19 @@ pub(crate) async fn switch_kvm_focus(
                 crate::ffi_bridge_phase2::set_native_capture_active(false);
                 format!("failed to open KVM stream: {e}")
             })?;
-        rt.kvm_router
-            .attach_outbound_stream(&rt.tokio_handle, peer_id, send);
-        rt.kvm_router
-            .set_controlling_remap_cmd_ctrl(peer.permissions.remap_cmd_ctrl);
+        let router = rt.kvm_router.clone();
+        let rt_notify = rt.clone();
+        rt.kvm_router.attach_outbound_stream(
+            &rt.tokio_handle,
+            peer_id,
+            conn.connection().stable_id(),
+            peer.permissions.remap_cmd_ctrl,
+            send,
+            move |p, stream_gen| {
+                router.on_stream_failed(p, stream_gen);
+                rt_notify.notify_changed();
+            },
+        );
         let task = spawn_watchdog_sender(rt.clone(), peer_id);
         rt.kvm_router.set_watchdog_task(task);
         // Align remote pointer with the crossed edge so virtualOffset tracks the real edge.

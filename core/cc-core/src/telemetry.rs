@@ -38,6 +38,8 @@ const ALLOWED_FIELDS: &[&str] = &[
     "pruned_tombstones",
     "active_peers",
     "bytes_per_sec",
+    "recv_bytes",
+    "send_bytes",
     "rtt_ms",
     "cwnd",
     "lost_packets",

@@ -3,7 +3,7 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use cc_net::discovery::{MdnsAdvertisement, MdnsDiscovery, parse_resolved_service};
 use cc_protocol::identity::PeerId;
@@ -209,22 +209,7 @@ impl CoreRuntime {
         if already_online {
             return;
         }
-        let should_try = {
-            let Ok(mut attempts) = self.last_reconnect_attempt.lock() else {
-                return;
-            };
-            let now = Instant::now();
-            let too_soon = attempts
-                .get(&peer_id)
-                .is_some_and(|prev| now.duration_since(*prev) < Duration::from_secs(5));
-            if too_soon {
-                false
-            } else {
-                attempts.insert(peer_id, now);
-                true
-            }
-        };
-        if !should_try {
+        if !self.try_claim_reconnect_slot(peer_id, Duration::from_secs(5)) {
             return;
         }
         let rt = self.clone();

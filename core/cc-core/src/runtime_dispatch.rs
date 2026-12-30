@@ -119,8 +119,10 @@ pub(crate) async fn serve_authenticated_peer(rt: Arc<CoreRuntime>, conn: PeerCon
 
     uni_task.abort();
     dg_task.abort();
-    // Never pause transfers or drop KVM if a newer live connection already replaced this socket.
-    if rt.has_other_live_conn(peer_id, conn.connection().stable_id()) {
+    // Never pause transfers or drop newer KVM if a newer live connection already replaced this socket.
+    let closed_id = conn.connection().stable_id();
+    if rt.has_other_live_conn(peer_id, closed_id) {
+        rt.kvm_router.on_conn_closed(peer_id, closed_id);
         return;
     }
     // Safety guarantees: pause in-flight transfers & release stuck KVM keys immediately.

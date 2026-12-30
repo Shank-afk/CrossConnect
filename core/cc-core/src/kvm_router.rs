@@ -28,6 +28,8 @@ const KVM_QUEUE_CAP: usize = 128;
 
 struct KvmInner {
     controlling: Option<PeerId>,
+    controlling_conn_id: Option<usize>,
+    stream_gen: u64,
     controlled_by: Option<(PeerId, Instant)>,
     last_notice: Option<String>,
     outbound_tx: Option<mpsc::Sender<proto::KvmEvent>>,
@@ -55,6 +57,8 @@ impl KvmRouter {
         Self {
             inner: Mutex::new(KvmInner {
                 controlling: None,
+                controlling_conn_id: None,
+                stream_gen: 0,
                 controlled_by: None,
                 last_notice: None,
                 outbound_tx: None,
@@ -85,24 +89,71 @@ impl KvmRouter {
 
     /// Releases focus/injected keys when `peer_id` drops or is revoked.
     pub fn on_peer_disconnected(&self, peer_id: PeerId) {
+        self.clear_controlling_and_release(
+            Some(peer_id),
+            None,
+            None,
+            "Control returned locally (peer disconnected).",
+            true,
+        );
+    }
+
+    /// Releases outbound KVM only when `conn_id` is the connection carrying `KVM_RELIABLE`.
+    pub fn on_conn_closed(&self, peer_id: PeerId, conn_id: usize) {
+        self.clear_controlling_and_release(
+            Some(peer_id),
+            Some(conn_id),
+            None,
+            "Control returned locally (connection replaced).",
+            false,
+        );
+    }
+
+    /// Releases outbound KVM only when `stream_gen` still matches the active writer stream.
+    pub fn on_stream_failed(&self, peer_id: PeerId, stream_gen: u64) {
+        self.clear_controlling_and_release(
+            Some(peer_id),
+            None,
+            Some(stream_gen),
+            "Control returned locally (KVM stream closed).",
+            false,
+        );
+    }
+
+    fn clear_controlling_and_release(
+        &self,
+        match_peer: Option<PeerId>,
+        match_conn: Option<usize>,
+        match_gen: Option<u64>,
+        notice: &str,
+        clear_controlled_by: bool,
+    ) {
         let (release_needed, stop_capture) = {
             let Ok(mut guard) = self.inner.lock() else {
                 return;
             };
             let mut released = false;
             let mut stopped = false;
-            if guard.controlling == Some(peer_id) {
+            let peer_matches = match_peer.is_none_or(|p| guard.controlling == Some(p));
+            let conn_matches = match_conn.is_none_or(|c| guard.controlling_conn_id == Some(c));
+            let gen_matches = match_gen.is_none_or(|g| guard.stream_gen == g);
+            if guard.controlling.is_some() && peer_matches && conn_matches && gen_matches {
                 guard.controlling = None;
+                guard.controlling_conn_id = None;
                 guard.outbound_tx = None;
                 if let Some(t) = guard.watchdog_task.take() {
                     t.abort();
                 }
-                guard.last_notice =
-                    Some("Control returned locally (peer disconnected).".to_owned());
+                self.controlling_remap_cmd_ctrl
+                    .store(false, Ordering::Release);
+                guard.last_notice = Some(notice.to_owned());
                 released = true;
                 stopped = true;
             }
-            if guard.controlled_by.is_some_and(|(p, _)| p == peer_id) {
+            if clear_controlled_by
+                && let Some(p) = match_peer
+                && guard.controlled_by.is_some_and(|(cur, _)| cur == p)
+            {
                 guard.controlled_by = None;
                 guard.last_notice = Some("Released injected keys (peer disconnected).".to_owned());
                 released = true;
@@ -110,8 +161,6 @@ impl KvmRouter {
             (released, stopped)
         };
         if stop_capture {
-            self.controlling_remap_cmd_ctrl
-                .store(false, Ordering::Release);
             crate::ffi_bridge_phase2::set_native_capture_active(false);
         }
         if release_needed {
@@ -126,15 +175,16 @@ impl KvmRouter {
                 return;
             };
             guard.controlling = None;
+            guard.controlling_conn_id = None;
             guard.controlled_by = None;
             guard.last_notice = Some(reason.to_owned());
             if let Some(t) = guard.watchdog_task.take() {
                 t.abort();
             }
+            self.controlling_remap_cmd_ctrl
+                .store(false, Ordering::Release);
             guard.outbound_tx.take()
         };
-        self.controlling_remap_cmd_ctrl
-            .store(false, Ordering::Release);
         crate::ffi_bridge_phase2::set_native_capture_active(false);
         release_local_injector();
         info!(
@@ -241,10 +291,18 @@ impl KvmRouter {
         self.inner.lock().ok().and_then(|g| g.controlling)
     }
 
-    /// Updates cached `Cmd ↔ Ctrl` remapping flag for the active controlled peer.
-    pub fn set_controlling_remap_cmd_ctrl(&self, remap: bool) {
-        self.controlling_remap_cmd_ctrl
-            .store(remap, Ordering::Release);
+    /// Atomically updates `Cmd ↔ Ctrl` remapping iff `peer_id` is currently controlled.
+    pub fn set_remap_if_controlling(&self, peer_id: PeerId, remap: bool) -> bool {
+        let Ok(guard) = self.inner.lock() else {
+            return false;
+        };
+        if guard.controlling == Some(peer_id) {
+            self.controlling_remap_cmd_ctrl
+                .store(remap, Ordering::Release);
+            true
+        } else {
+            false
+        }
     }
 
     /// Returns cached `Cmd ↔ Ctrl` remapping flag (zero SQLite I/O on input tap hot path).
@@ -253,32 +311,50 @@ impl KvmRouter {
         self.controlling_remap_cmd_ctrl.load(Ordering::Acquire)
     }
 
-    /// Attaches a fresh FIFO `KVM_RELIABLE` writer task for `peer_id`.
+    /// Attaches a fresh FIFO `KVM_RELIABLE` writer task for `(peer_id, conn_id)` atomically
+    /// alongside its `remap_cmd_ctrl` flag. Calls `on_write_err(peer_id, stream_gen)` on failure.
     pub(crate) fn attach_outbound_stream(
         &self,
         handle: &tokio::runtime::Handle,
         peer_id: PeerId,
+        conn_id: usize,
+        remap_cmd_ctrl: bool,
         mut send: SendStream,
-    ) {
+        on_write_err: impl FnOnce(PeerId, u64) + Send + 'static,
+    ) -> u64 {
         let (tx, mut rx) = mpsc::channel::<proto::KvmEvent>(KVM_QUEUE_CAP);
-        if let Ok(mut guard) = self.inner.lock() {
+        let stream_gen = {
+            let Ok(mut guard) = self.inner.lock() else {
+                return 0;
+            };
             if let Some(t) = guard.watchdog_task.take() {
                 t.abort();
             }
+            guard.stream_gen = guard.stream_gen.wrapping_add(1);
             guard.controlling = Some(peer_id);
+            guard.controlling_conn_id = Some(conn_id);
             guard.outbound_tx = Some(tx);
-        }
+            self.controlling_remap_cmd_ctrl
+                .store(remap_cmd_ctrl, Ordering::Release);
+            guard.stream_gen
+        };
         handle.spawn(async move {
+            let mut failed = false;
             while let Some(msg) = rx.recv().await {
                 if write_proto_frame(&mut send, StreamKind::KvmReliable, &msg)
                     .await
                     .is_err()
                 {
+                    failed = true;
                     break;
                 }
             }
             let _ = send.finish();
+            if failed {
+                on_write_err(peer_id, stream_gen);
+            }
         });
+        stream_gen
     }
 
     pub(crate) fn set_watchdog_task(&self, task: tokio::task::JoinHandle<()>) {
