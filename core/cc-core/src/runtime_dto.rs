@@ -53,6 +53,10 @@ impl CoreRuntime {
         } else {
             stored
         };
+        if self.kvm_router.controlling_peer() == Some(peer_id) {
+            self.kvm_router
+                .set_controlling_remap_cmd_ctrl(stored.permissions.remap_cmd_ctrl);
+        }
         self.notify_changed();
         Ok(self.peer_to_dto(stored))
     }

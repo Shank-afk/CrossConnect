@@ -66,6 +66,9 @@ pub extern "C" fn cc_core_edge_switch_to_target() {
     let Ok(target) = PeerId::from_hex(&cfg.target_peer_hex) else {
         return;
     };
+    if rt.get_live_conn_public(target).is_none() {
+        return;
+    }
     let rt_c = rt.clone();
     rt.tokio_handle.spawn(async move {
         let _ = crate::kvm_io::switch_kvm_focus(rt_c, Some(target)).await;

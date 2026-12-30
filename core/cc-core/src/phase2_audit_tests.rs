@@ -435,3 +435,120 @@ fn multi_chunk_screenshot_frame_fits_wire_limit() {
     assert!(validator.is_complete());
     assert!(chunks >= 4);
 }
+
+#[test]
+fn kvm_router_caches_remap_flag_and_resets_on_panic() {
+    let router = crate::kvm_router::KvmRouter::new();
+    assert!(!router.controlling_remap_cmd_ctrl());
+    router.set_controlling_remap_cmd_ctrl(true);
+    assert!(router.controlling_remap_cmd_ctrl());
+    router.set_controlling_remap_cmd_ctrl(false);
+    assert!(!router.controlling_remap_cmd_ctrl());
+    router.set_controlling_remap_cmd_ctrl(true);
+    router.trigger_local_panic("test");
+    assert!(!router.controlling_remap_cmd_ctrl());
+}
+
+#[test]
+fn upload_init_rejects_cross_peer_event_id_after_restart() {
+    let dir = tmp_dir("post_restart_upload_conflict");
+    let shared = tmp_dir("post_restart_upload_shared");
+    let Ok(rt) = CoreRuntime::start(RuntimeConfig {
+        data_dir: dir.to_string_lossy().into_owned(),
+        default_display_name: "Host".to_owned(),
+        bind_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        preferred_port: Some(0),
+        enable_mdns: false,
+    }) else {
+        panic!("runtime start");
+    };
+    let (Ok(id_a), Ok(id_b)) = (DeviceIdentity::generate(), DeviceIdentity::generate()) else {
+        panic!("identities");
+    };
+    let (peer_a, peer_b) = (id_a.peer_id(), id_b.peer_id());
+    let now = now_unix_ms();
+    for (id, name) in [(&id_a, "PeerA"), (&id_b, "PeerB")] {
+        let mut rec = make_record(id, PeerRole::Own);
+        rec.local_permissions.storage_mode = cc_protocol::permissions::StorageMode::ReadWrite;
+        assert!(
+            rt.store()
+                .upsert_paired_peer(&rec, name, proto::OsKind::Android, now)
+                .is_ok()
+        );
+        assert!(
+            rt.store()
+                .set_peer_shared_roots(
+                    id.peer_id(),
+                    &[crate::store::StoredSharedRoot {
+                        root_id: "shared".to_owned(),
+                        label: "Shared".to_owned(),
+                        abs_path: shared.to_string_lossy().into_owned(),
+                        mode_override: None,
+                    }],
+                )
+                .is_ok()
+        );
+    }
+    let sess = StoredMeshSession {
+        session_id: "sess_restart".to_owned(),
+        started_at_ms: now - 1000,
+        ended_at_ms: Some(now),
+        last_peer_left_at_ms: None,
+        origin_peer_id: peer_a,
+        participants: vec![peer_a, rt.peer_id()],
+        updated_at_ms: now,
+    };
+    assert!(rt.store().upsert_mesh_session(&sess).is_ok());
+    let ev = StoredTransferEvent {
+        event_id: "ev_persisted_a".to_owned(),
+        session_id: "sess_restart".to_owned(),
+        file_name: "orig.txt".to_owned(),
+        mime_type: "text/plain".to_owned(),
+        size_bytes: 12,
+        source_peer_id: peer_a,
+        dest_peer_id: rt.peer_id(),
+        initiated_by_peer_id: peer_a,
+        direction: proto::TransferDirection::Upload,
+        status: proto::TransferStatus::Completed,
+        started_at_ms: now - 500,
+        ended_at_ms: Some(now),
+        bytes_transferred: 12,
+        temp_part_path: None,
+        updated_at_ms: now,
+    };
+    assert!(rt.store().upsert_transfer_event(&ev).is_ok());
+    // In-memory reservations are empty (simulating receiver restart).
+    let resp = rt
+        .tokio_handle()
+        .block_on(crate::storage_service_xfer::handle_upload_init(
+            &rt,
+            peer_b,
+            42,
+            proto::UploadInitRequest {
+                event_id: "ev_persisted_a".to_owned(),
+                root_id: "shared".to_owned(),
+                relative_dir: String::new(),
+                file_name: "spoof.txt".to_owned(),
+                mime_type: "text/plain".to_owned(),
+                total_bytes: 1,
+                sha256: Vec::new(),
+                conflict_policy: proto::ConflictPolicy::AutoRename as i32,
+            },
+        ));
+    assert!(matches!(
+        resp.body,
+        Some(proto::storage_response::Body::Error(ref e)) if e.code == "CONFLICT"
+    ));
+    let after = rt
+        .store()
+        .get_transfer_event("ev_persisted_a")
+        .ok()
+        .flatten();
+    assert_eq!(
+        after.as_ref().map(|e| e.file_name.as_str()),
+        Some("orig.txt")
+    );
+    rt.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&shared);
+}

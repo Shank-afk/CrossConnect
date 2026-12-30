@@ -224,7 +224,7 @@ impl CoreRuntime {
 
     fn persist_and_pin_peer(
         self: &Arc<Self>,
-        record: PairedPeerRecord,
+        mut record: PairedPeerRecord,
         peer_addr: Option<SocketAddr>,
         is_initiator: bool,
     ) -> Result<(), String> {
@@ -240,6 +240,16 @@ impl CoreRuntime {
                 .map_err(|_| "trust lock poisoned".to_owned())?;
             let display = sanitize_remote_name(&record.remote_device_info.display_name, peer_id);
             let os_kind = record.remote_device_info.os_kind();
+            if cfg!(target_os = "macos")
+                && matches!(
+                    os_kind,
+                    cc_protocol::wire::proto::OsKind::Android
+                        | cc_protocol::wire::proto::OsKind::Linux
+                        | cc_protocol::wire::proto::OsKind::Windows
+                )
+            {
+                record.local_permissions.remap_cmd_ctrl = true;
+            }
             self.store
                 .upsert_paired_peer(&record, &display, os_kind, now_unix_ms())
                 .map_err(|err| format!("failed to persist paired peer: {err}"))?;

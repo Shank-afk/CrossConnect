@@ -63,14 +63,20 @@ final class CcInputShim {
       }
     }()
     if !atEdge {
-      edgeDwellStart = nil
+      stateLock.lock(); edgeDwellStart = nil; stateLock.unlock()
       return
     }
+    stateLock.lock()
     let start = edgeDwellStart ?? Date()
     edgeDwellStart = start
-    if Date().timeIntervalSince(start) >= dwell {
+    let elapsed = Date().timeIntervalSince(start)
+    let triggered = elapsed >= dwell
+    if triggered {
       edgeDwellStart = nil
       edgeCooldownUntil = Date().addingTimeInterval(0.8)
+    }
+    stateLock.unlock()
+    if triggered {
       NSLog("[CrossConnect] KVM edge crossing triggered (edge=%d)", edge)
       cc_core_edge_switch_to_target()
     }

@@ -17,6 +17,7 @@ import android.widget.FrameLayout
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * App-only Android KVM backend (`ADR-003`) delegating touch gestures to [CcGestureEngine]
@@ -38,7 +39,7 @@ class CrossConnectAccessibilityService : AccessibilityService() {
     private var screenH = 2400f
     private var lastAbsButtons = 0
     @Volatile private var capsLockOn = false
-    @Volatile private var cursorEpoch = 0
+    private val cursorEpoch = AtomicInteger(0)
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -137,7 +138,7 @@ class CrossConnectAccessibilityService : AccessibilityService() {
     }
 
     fun releaseAll() {
-        cursorEpoch += 1
+        cursorEpoch.incrementAndGet()
         synchronized(stateLock) { lastAbsButtons = 0 }
         if (::gestures.isInitialized) gestures.reset()
         mainHandler.post {
@@ -149,10 +150,10 @@ class CrossConnectAccessibilityService : AccessibilityService() {
 
     private fun scheduleCursorUpdate() {
         if (!cursorPending.compareAndSet(false, true)) return
-        val epoch = cursorEpoch
+        val epoch = cursorEpoch.get()
         mainHandler.post {
             cursorPending.set(false)
-            if (epoch != cursorEpoch) return@post
+            if (epoch != cursorEpoch.get()) return@post
             val (x, y) = synchronized(stateLock) { cursorX to cursorY }
             showOrMoveCursor(x, y)
         }

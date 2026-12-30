@@ -52,7 +52,7 @@ impl CoreRuntime {
 
     /// Removes a peer's saved address hint when revoked.
     pub(crate) fn clear_last_peer_addr(&self, peer_id: PeerId) {
-        let _ = self.store.set_setting(&setting_key(peer_id), "");
+        let _ = self.store.delete_setting(&setting_key(peer_id));
     }
 
     /// Returns the saved `IP:port` hint for `peer_id`, if any.

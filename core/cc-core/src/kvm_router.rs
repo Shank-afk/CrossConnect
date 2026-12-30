@@ -7,7 +7,7 @@
 //!   keys/buttons after `1000 ms` silence or on any disconnect/revoke.
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use cc_net::framing::write_proto_frame;
@@ -39,6 +39,7 @@ pub struct KvmRouter {
     inner: Mutex<KvmInner>,
     seq: AtomicU64,
     mouse_seq: AtomicU64,
+    controlling_remap_cmd_ctrl: AtomicBool,
 }
 
 impl Default for KvmRouter {
@@ -61,6 +62,7 @@ impl KvmRouter {
             }),
             seq: AtomicU64::new(1),
             mouse_seq: AtomicU64::new(1),
+            controlling_remap_cmd_ctrl: AtomicBool::new(false),
         }
     }
 
@@ -108,6 +110,8 @@ impl KvmRouter {
             (released, stopped)
         };
         if stop_capture {
+            self.controlling_remap_cmd_ctrl
+                .store(false, Ordering::Release);
             crate::ffi_bridge_phase2::set_native_capture_active(false);
         }
         if release_needed {
@@ -129,6 +133,8 @@ impl KvmRouter {
             }
             guard.outbound_tx.take()
         };
+        self.controlling_remap_cmd_ctrl
+            .store(false, Ordering::Release);
         crate::ffi_bridge_phase2::set_native_capture_active(false);
         release_local_injector();
         info!(
@@ -233,6 +239,18 @@ impl KvmRouter {
     #[must_use]
     pub fn controlling_peer(&self) -> Option<PeerId> {
         self.inner.lock().ok().and_then(|g| g.controlling)
+    }
+
+    /// Updates cached `Cmd ↔ Ctrl` remapping flag for the active controlled peer.
+    pub fn set_controlling_remap_cmd_ctrl(&self, remap: bool) {
+        self.controlling_remap_cmd_ctrl
+            .store(remap, Ordering::Release);
+    }
+
+    /// Returns cached `Cmd ↔ Ctrl` remapping flag (zero SQLite I/O on input tap hot path).
+    #[must_use]
+    pub fn controlling_remap_cmd_ctrl(&self) -> bool {
+        self.controlling_remap_cmd_ctrl.load(Ordering::Acquire)
     }
 
     /// Attaches a fresh FIFO `KVM_RELIABLE` writer task for `peer_id`.

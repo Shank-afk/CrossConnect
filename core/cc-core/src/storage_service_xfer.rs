@@ -96,6 +96,11 @@ pub(crate) async fn handle_upload_init(
         cc_protocol::mime::sanitize_mime_type(&req.mime_type)
     };
     let part_path_str = part_path.to_string_lossy().into_owned();
+    if let Ok(Some(existing)) = rt.store.get_transfer_event(&req.event_id)
+        && existing.source_peer_id != peer_id
+    {
+        return err_resp(req_id, "CONFLICT", "event_id owned by another peer");
+    }
     let inserted = rt.transfer_mgr.insert_reservation(PendingBulkTransfer {
         event_id: req.event_id.clone(),
         peer_id,

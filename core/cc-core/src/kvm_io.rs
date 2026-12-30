@@ -52,6 +52,8 @@ pub(crate) async fn switch_kvm_focus(
             })?;
         rt.kvm_router
             .attach_outbound_stream(&rt.tokio_handle, peer_id, send);
+        rt.kvm_router
+            .set_controlling_remap_cmd_ctrl(peer.permissions.remap_cmd_ctrl);
         let task = spawn_watchdog_sender(rt.clone(), peer_id);
         rt.kvm_router.set_watchdog_task(task);
         // Align remote pointer with the crossed edge so virtualOffset tracks the real edge.
@@ -122,14 +124,7 @@ pub(crate) fn handle_local_captured_input(rt: Arc<CoreRuntime>, ev: CapturedInpu
             }));
         }
         CapturedInput::Key(key) => {
-            let remap = rt.store.get_peer(peer_id).ok().flatten().is_some_and(|p| {
-                p.permissions.remap_cmd_ctrl
-                    || (cfg!(target_os = "macos")
-                        && matches!(
-                            p.os_kind,
-                            proto::OsKind::Android | proto::OsKind::Linux | proto::OsKind::Windows
-                        ))
-            });
+            let remap = rt.kvm_router.controlling_remap_cmd_ctrl();
             let mapped = remap_cmd_ctrl(key, remap);
             rt.kvm_router.enqueue_reliable(KvmBody::Key(mapped.into()));
         }

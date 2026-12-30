@@ -22,6 +22,7 @@ class CcGestureEngine(
 ) {
     private val lock = Any()
     private var inFlight = false
+    private var strokeGen = 0
     private var leftDown = false
     private var downX = 0f; private var downY = 0f
     private var curX = 300f; private var curY = 300f
@@ -147,6 +148,7 @@ class CcGestureEngine(
 
     fun reset() {
         synchronized(lock) {
+            strokeGen += 1
             leftDown = false; pendingRelease = false; pendingScrollEnd = false; reanchorPending = false
             activeStroke = null; mode = Mode.IDLE; inFlight = false
             clearScrollStateLocked()
@@ -286,19 +288,20 @@ class CcGestureEngine(
     }
 
     private fun dispatch(stroke: GestureDescription.StrokeDescription) {
-        synchronized(lock) { inFlight = true }
+        val gen = synchronized(lock) { inFlight = true; strokeGen }
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
         val cb = object : AccessibilityService.GestureResultCallback() {
-            override fun onCompleted(gestureDescription: GestureDescription?) = onDone(false)
-            override fun onCancelled(gestureDescription: GestureDescription?) = onDone(true)
+            override fun onCompleted(gestureDescription: GestureDescription?) = onDone(false, gen)
+            override fun onCancelled(gestureDescription: GestureDescription?) = onDone(true, gen)
         }
-        if (!service.dispatchGesture(gesture, cb, mainHandler)) onDone(true)
+        if (!service.dispatchGesture(gesture, cb, mainHandler)) onDone(true, gen)
     }
 
-    private fun onDone(cancelled: Boolean) {
+    private fun onDone(cancelled: Boolean, gen: Int) {
         var nextStroke: GestureDescription.StrokeDescription? = null
         var needScrollStep = false
         synchronized(lock) {
+            if (gen != strokeGen) return
             inFlight = false
             if (cancelled) {
                 activeStroke = null; mode = Mode.IDLE; pendingRelease = false
