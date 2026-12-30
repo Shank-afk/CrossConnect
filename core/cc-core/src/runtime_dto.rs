@@ -38,12 +38,43 @@ impl CoreRuntime {
             remap_cmd_ctrl: perms.remap_cmd_ctrl,
             shared_roots: Vec::new(),
         };
+        let prev_role = self.store.get_peer(peer_id).ok().flatten().map(|p| p.role);
         let stored = self
             .store
             .update_peer_role_and_permissions(peer_id, local_role, &mapped, now_unix_ms())
             .map_err(|e| e.to_string())?;
+        // Promote Guest -> Own with empty roots: seed default root once (keep fail-closed).
+        let stored = if prev_role == Some(PeerRole::Guest)
+            && local_role == PeerRole::Own
+            && mapped.storage_mode != StorageMode::Off
+            && stored.shared_roots.is_empty()
+        {
+            self.seed_default_roots_for_peer(peer_id).unwrap_or(stored)
+        } else {
+            stored
+        };
         self.notify_changed();
         Ok(self.peer_to_dto(stored))
+    }
+
+    pub(crate) fn seed_default_roots_for_peer(
+        &self,
+        peer_id: PeerId,
+    ) -> Result<StoredPeer, String> {
+        use cc_platform::StorageProvider;
+        let defaults = self.storage.default_roots().map_err(|e| e.to_string())?;
+        let mapped: Vec<StoredSharedRoot> = defaults
+            .into_iter()
+            .map(|r| StoredSharedRoot {
+                root_id: r.root_id,
+                label: r.label,
+                abs_path: r.abs_path,
+                mode_override: None,
+            })
+            .collect();
+        self.store
+            .set_peer_shared_roots(peer_id, &mapped)
+            .map_err(|e| e.to_string())
     }
 
     /// Replaces the scoped shared-folder roots for a paired peer after strict path validation.
@@ -132,8 +163,9 @@ impl CoreRuntime {
             app_version: env!("CARGO_PKG_VERSION").to_owned(),
             protocol_version: cc_protocol::PROTOCOL_VERSION,
             capabilities: Some(proto::DeviceCapabilities {
-                can_capture_input: false,
-                can_inject_input: false,
+                can_capture_input: HostShimRegistry::global().input_capture().is_some()
+                    || crate::ffi_bridge_phase2::has_capture_mode_hook(),
+                can_inject_input: HostShimRegistry::global().input_inject().is_some(),
                 can_source_mirror: false,
                 can_sink_mirror: false,
                 can_source_extend: false,
@@ -143,7 +175,9 @@ impl CoreRuntime {
                 can_output_mic: false,
                 can_source_gamepad: false,
                 can_inject_gamepad: false,
-                can_sync_bg_clipboard_text: false,
+                can_sync_bg_clipboard_text: HostShimRegistry::global()
+                    .clipboard_bridge()
+                    .is_some_and(|b| b.supports_background_text_read()),
                 android_control_mode: proto::AndroidControlMode::AndroidControlAppOnly as i32,
                 h264_profiles: Vec::new(),
             }),
@@ -261,4 +295,44 @@ pub(crate) fn current_os_proto() -> proto::OsKind {
         "linux" => proto::OsKind::Linux,
         _ => proto::OsKind::Unspecified,
     }
+}
+
+/// Seeds default `$HOME` / `/sdcard` root ONCE for pre-Phase-2 `Own` peers with empty roots.
+pub(crate) fn seed_default_own_roots_once(
+    store: &crate::store::Store,
+    storage: &cc_platform::FsStorageProvider,
+) {
+    use cc_platform::StorageProvider;
+    const KEY: &str = "default_own_roots_v2_seeded";
+    if store
+        .get_setting(KEY)
+        .ok()
+        .flatten()
+        .is_some_and(|v| v == "1")
+    {
+        return;
+    }
+    if let Ok(defaults) = storage.default_roots()
+        && let Ok(peers) = store.list_peers()
+    {
+        let mapped: Vec<StoredSharedRoot> = defaults
+            .into_iter()
+            .map(|r| StoredSharedRoot {
+                root_id: r.root_id,
+                label: r.label,
+                abs_path: r.abs_path,
+                mode_override: None,
+            })
+            .collect();
+        for peer in peers {
+            if peer.role == PeerRole::Own
+                && peer.permissions.storage_mode != StorageMode::Off
+                && peer.shared_roots.is_empty()
+                && !mapped.is_empty()
+            {
+                let _ = store.set_peer_shared_roots(peer.peer_id, &mapped);
+            }
+        }
+    }
+    let _ = store.set_setting(KEY, "1");
 }

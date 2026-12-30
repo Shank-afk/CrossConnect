@@ -12,6 +12,10 @@ pub use crate::api_types::{
     PermissionSnapshotDto, PinOfferDto, QrOfferDto, RuntimeSnapshotDto, SharedRootDto,
     StorageModeDto, TransportKindDto,
 };
+pub use crate::api_types_phase2::{
+    ActiveTransferDto, ClipboardStatusDto, DirListingDto, FileEntryDto, FilePreviewRangeDto,
+    KvmLayoutDto, KvmStatusDto, MeshSessionDto, RemoteRootDto, TransferHistoryItemDto,
+};
 use crate::frb_generated::StreamSink;
 
 /// Lightweight runtime health and version snapshot for the UI shell.
@@ -138,6 +142,11 @@ pub async fn connect_peer_manual(addr: String) -> Result<String, String> {
     crate::api_impl::connect_peer_manual_impl(addr).await
 }
 
+/// Reconnects an already-paired peer using its persisted last-known LAN address.
+pub async fn reconnect_peer(peer_id_hex: String) -> Result<String, String> {
+    crate::api_impl::reconnect_peer_impl(peer_id_hex).await
+}
+
 /// Pings `peer_id_hex` over `CONTROL` and returns measured RTT in ms.
 pub async fn ping_peer(peer_id_hex: String) -> Result<u32, String> {
     crate::api_impl::ping_peer_impl(peer_id_hex).await
@@ -161,6 +170,178 @@ pub fn open_permission_settings(target_id: String) -> Result<(), String> {
 /// Gracefully shuts down the global runtime.
 pub fn shutdown_runtime() -> Result<(), String> {
     crate::api_impl::shutdown_runtime_impl()
+}
+
+// ---------- Phase 2 Control-Plane Wrappers ----------
+
+pub async fn list_remote_roots(peer_id_hex: String) -> Result<Vec<RemoteRootDto>, String> {
+    crate::api_phase2_files::list_remote_roots_impl(peer_id_hex).await
+}
+
+pub async fn list_remote_dir(
+    peer_id_hex: String,
+    root_id: String,
+    rel_path: String,
+    cursor: String,
+) -> Result<DirListingDto, String> {
+    crate::api_phase2_files::list_remote_dir_impl(peer_id_hex, root_id, rel_path, cursor).await
+}
+
+pub async fn read_remote_preview(
+    peer_id_hex: String,
+    root_id: String,
+    rel_path: String,
+    offset: u64,
+    length: u32,
+) -> Result<FilePreviewRangeDto, String> {
+    crate::api_phase2_files::read_remote_preview_impl(
+        peer_id_hex,
+        root_id,
+        rel_path,
+        offset,
+        length,
+    )
+    .await
+}
+
+pub async fn remote_mkdir(
+    peer_id_hex: String,
+    root_id: String,
+    rel_path: String,
+) -> Result<(), String> {
+    crate::api_phase2_files::remote_mkdir_impl(peer_id_hex, root_id, rel_path).await
+}
+
+pub async fn remote_move(
+    peer_id_hex: String,
+    root_id: String,
+    src_rel: String,
+    dst_rel: String,
+    policy: String,
+) -> Result<(), String> {
+    crate::api_phase2_files::remote_move_impl(peer_id_hex, root_id, src_rel, dst_rel, policy).await
+}
+
+pub async fn remote_copy(
+    peer_id_hex: String,
+    root_id: String,
+    src_rel: String,
+    dst_rel: String,
+    policy: String,
+) -> Result<(), String> {
+    crate::api_phase2_files::remote_copy_impl(peer_id_hex, root_id, src_rel, dst_rel, policy).await
+}
+
+pub async fn remote_delete(
+    peer_id_hex: String,
+    root_id: String,
+    rel_path: String,
+    recursive: bool,
+) -> Result<(), String> {
+    crate::api_phase2_files::remote_delete_impl(peer_id_hex, root_id, rel_path, recursive).await
+}
+
+pub async fn start_upload(
+    peer_id_hex: String,
+    root_id: String,
+    remote_dir: String,
+    local_file_path: String,
+    conflict_policy: String,
+) -> Result<String, String> {
+    crate::api_phase2_files::start_upload_impl(
+        peer_id_hex,
+        root_id,
+        remote_dir,
+        local_file_path,
+        conflict_policy,
+    )
+    .await
+}
+
+pub async fn start_download(
+    peer_id_hex: String,
+    root_id: String,
+    remote_path: String,
+    local_dest_dir: Option<String>,
+) -> Result<String, String> {
+    crate::api_phase2_files::start_download_impl(peer_id_hex, root_id, remote_path, local_dest_dir)
+        .await
+}
+
+pub fn pause_transfer(event_id: String) -> Result<bool, String> {
+    crate::api_phase2_files::pause_transfer_impl(event_id)
+}
+
+pub async fn resume_transfer(event_id: String) -> Result<(), String> {
+    crate::api_phase2_files::resume_transfer_impl(event_id).await
+}
+
+pub fn cancel_transfer(event_id: String) -> Result<bool, String> {
+    crate::api_phase2_files::cancel_transfer_impl(event_id)
+}
+
+pub fn list_active_transfers() -> Result<Vec<ActiveTransferDto>, String> {
+    crate::api_phase2_files::list_active_transfers_impl()
+}
+
+pub fn get_default_download_dir() -> Result<String, String> {
+    crate::api_phase2_files::get_default_download_dir_impl()
+}
+
+pub fn set_default_download_dir(path: String) -> Result<String, String> {
+    crate::api_phase2_files::set_default_download_dir_impl(path)
+}
+
+pub fn list_mesh_sessions(limit: u32) -> Result<Vec<MeshSessionDto>, String> {
+    crate::api_phase2_history::list_mesh_sessions_impl(limit)
+}
+
+pub fn search_transfer_history(
+    query: Option<String>,
+    direction: Option<String>,
+    status: Option<String>,
+    peer_id_hex: Option<String>,
+    limit: u32,
+) -> Result<Vec<TransferHistoryItemDto>, String> {
+    crate::api_phase2_history::search_transfer_history_impl(
+        query,
+        direction,
+        status,
+        peer_id_hex,
+        limit,
+    )
+}
+
+pub fn delete_history_event(event_id: String, all_own_devices: bool) -> Result<(), String> {
+    crate::api_phase2_history::delete_history_event_impl(event_id, all_own_devices)
+}
+
+pub fn clear_history(all_own_devices: bool) -> Result<(), String> {
+    crate::api_phase2_history::clear_history_impl(all_own_devices)
+}
+
+pub fn get_clipboard_status() -> Result<ClipboardStatusDto, String> {
+    crate::api_phase2_clip_kvm::get_clipboard_status_impl()
+}
+
+pub fn set_clipboard_paused(paused: bool) -> Result<(), String> {
+    crate::api_phase2_clip_kvm::set_clipboard_paused_impl(paused)
+}
+
+pub fn send_clipboard_now() -> Result<bool, String> {
+    crate::api_phase2_clip_kvm::send_clipboard_now_impl()
+}
+
+pub fn get_kvm_status() -> Result<KvmStatusDto, String> {
+    crate::api_phase2_clip_kvm::get_kvm_status_impl()
+}
+
+pub fn save_kvm_layout(layout: KvmLayoutDto) -> Result<KvmLayoutDto, String> {
+    crate::api_phase2_clip_kvm::save_kvm_layout_impl(layout)
+}
+
+pub async fn set_kvm_focus(target_peer_hex: Option<String>) -> Result<(), String> {
+    crate::api_phase2_clip_kvm::set_kvm_focus_impl(target_peer_hex).await
 }
 
 #[cfg(test)]

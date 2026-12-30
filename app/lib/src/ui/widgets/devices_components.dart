@@ -8,11 +8,13 @@ class PairedPeerCard extends StatelessWidget {
     super.key,
     required this.peer,
     required this.onTap,
+    required this.onReconnect,
     required this.onRevoke,
   });
 
   final CcPeerSummary peer;
   final VoidCallback onTap;
+  final VoidCallback onReconnect;
   final VoidCallback onRevoke;
 
   @override
@@ -66,6 +68,12 @@ class PairedPeerCard extends StatelessWidget {
                       icon: Icons.lan_outlined,
                       label: transportLabel(peer.transport!),
                       tone: .neutral,
+                    ),
+                  if (peer.state != .online)
+                    OutlinedButton.icon(
+                      onPressed: onReconnect,
+                      icon: const Icon(Icons.refresh, size: 18),
+                      label: const Text('Reconnect'),
                     ),
                   Semantics(
                     label: 'Unpair ${peer.displayName}',

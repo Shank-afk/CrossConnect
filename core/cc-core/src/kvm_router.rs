@@ -1,0 +1,295 @@
+//! Direct Native <-> Rust KVM router (`KVM_RELIABLE`, `MOUSE_DELTA`, `MOUSE_ABS`).
+//!
+//! Safety guarantees:
+//! - Local panic hotkey (`Ctrl+Alt+Shift+Esc`) is intercepted BEFORE forwarding.
+//! - Dedicated FIFO `mpsc` writer prevents dropped key events on rapid typing.
+//! - Stuck-key watchdog emits `WatchdogTick` every `250 ms` and releases all injected
+//!   keys/buttons after `1000 ms` silence or on any disconnect/revoke.
+
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use cc_net::framing::write_proto_frame;
+use cc_platform::HostShimRegistry;
+use cc_protocol::identity::PeerId;
+use cc_protocol::wire::StreamKind;
+use cc_protocol::wire::proto::{self, kvm_event::Body as KvmBody};
+use quinn::SendStream;
+use tokio::sync::mpsc;
+use tracing::{info, warn};
+
+pub use crate::kvm_types::{KvmEdge, KvmFocusStatus, KvmLayoutConfig, SETTING_KVM_LAYOUT};
+use crate::store::now_unix_ms;
+
+pub(crate) const WATCHDOG_INTERVAL: Duration = Duration::from_millis(250);
+const WATCHDOG_TIMEOUT: Duration = Duration::from_millis(1000);
+const KVM_QUEUE_CAP: usize = 128;
+
+struct KvmInner {
+    controlling: Option<PeerId>,
+    controlled_by: Option<(PeerId, Instant)>,
+    last_notice: Option<String>,
+    outbound_tx: Option<mpsc::Sender<proto::KvmEvent>>,
+    watchdog_task: Option<tokio::task::JoinHandle<()>>,
+}
+
+/// Orchestrates KVM focus state, FIFO outbound reliable stream, panic release, and watchdog.
+pub struct KvmRouter {
+    inner: Mutex<KvmInner>,
+    seq: AtomicU64,
+    mouse_seq: AtomicU64,
+}
+
+impl Default for KvmRouter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl KvmRouter {
+    /// Creates a new [`KvmRouter`] initialized in local control.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            inner: Mutex::new(KvmInner {
+                controlling: None,
+                controlled_by: None,
+                last_notice: None,
+                outbound_tx: None,
+                watchdog_task: None,
+            }),
+            seq: AtomicU64::new(1),
+            mouse_seq: AtomicU64::new(1),
+        }
+    }
+
+    /// Returns lightweight status for Flutter control plane.
+    #[must_use]
+    pub fn status(&self) -> KvmFocusStatus {
+        let Ok(guard) = self.inner.lock() else {
+            return KvmFocusStatus {
+                controlling_peer_hex: None,
+                controlled_by_peer_hex: None,
+                last_notice: None,
+            };
+        };
+        KvmFocusStatus {
+            controlling_peer_hex: guard.controlling.map(|p| p.to_hex()),
+            controlled_by_peer_hex: guard.controlled_by.map(|(p, _)| p.to_hex()),
+            last_notice: guard.last_notice.clone(),
+        }
+    }
+
+    /// Releases focus/injected keys when `peer_id` drops or is revoked.
+    pub fn on_peer_disconnected(&self, peer_id: PeerId) {
+        let (release_needed, stop_capture) = {
+            let Ok(mut guard) = self.inner.lock() else {
+                return;
+            };
+            let mut released = false;
+            let mut stopped = false;
+            if guard.controlling == Some(peer_id) {
+                guard.controlling = None;
+                guard.outbound_tx = None;
+                if let Some(t) = guard.watchdog_task.take() {
+                    t.abort();
+                }
+                guard.last_notice =
+                    Some("Control returned locally (peer disconnected).".to_owned());
+                released = true;
+                stopped = true;
+            }
+            if guard.controlled_by.is_some_and(|(p, _)| p == peer_id) {
+                guard.controlled_by = None;
+                guard.last_notice = Some("Released injected keys (peer disconnected).".to_owned());
+                released = true;
+            }
+            (released, stopped)
+        };
+        if stop_capture {
+            crate::ffi_bridge_phase2::set_native_capture_active(false);
+        }
+        if release_needed {
+            release_local_injector();
+        }
+    }
+
+    /// Triggers local panic release immediately (never forwarded except best-effort `ReleaseAllKeys`).
+    pub fn trigger_local_panic(&self, reason: &str) {
+        let maybe_tx = {
+            let Ok(mut guard) = self.inner.lock() else {
+                return;
+            };
+            guard.controlling = None;
+            guard.controlled_by = None;
+            guard.last_notice = Some(reason.to_owned());
+            if let Some(t) = guard.watchdog_task.take() {
+                t.abort();
+            }
+            guard.outbound_tx.take()
+        };
+        crate::ffi_bridge_phase2::set_native_capture_active(false);
+        release_local_injector();
+        info!(
+            subsystem = "kvm",
+            event = "local_panic_reclaim",
+            "local panic hotkey reclaimed KVM control"
+        );
+        if let Some(tx) = maybe_tx {
+            let _ = tx.try_send(proto::KvmEvent {
+                seq: self.next_event_seq(),
+                timestamp_us: now_us(),
+                source_peripheral_id: String::new(),
+                body: Some(KvmBody::ReleaseAll(proto::ReleaseAllKeys {
+                    reason: "local_panic".to_owned(),
+                })),
+            });
+        }
+    }
+
+    /// Forwards an incoming `MOUSE_DELTA` datagram directly to `InputInject`.
+    pub fn on_remote_mouse_delta(
+        &self,
+        peer_id: PeerId,
+        dx: i16,
+        dy: i16,
+        sx: i16,
+        sy: i16,
+        buttons: u8,
+    ) {
+        self.touch_controlled_by(peer_id);
+        if let Some(inj) = HostShimRegistry::global().input_inject() {
+            let _ = inj.inject_mouse_delta(dx, dy, sx, sy, buttons);
+        }
+    }
+
+    /// Forwards an incoming `MOUSE_ABS` datagram directly to `InputInject`.
+    pub fn on_remote_mouse_abs(
+        &self,
+        peer_id: PeerId,
+        x_norm: u16,
+        y_norm: u16,
+        display_idx: u8,
+        buttons: u8,
+    ) {
+        self.touch_controlled_by(peer_id);
+        if let Some(inj) = HostShimRegistry::global().input_inject() {
+            let _ = inj.inject_mouse_abs(x_norm, y_norm, display_idx, buttons);
+        }
+    }
+
+    /// Releases all injected keys if no tick arrived within `1000 ms`.
+    pub fn check_watchdog(&self) -> bool {
+        let expired = {
+            let Ok(mut guard) = self.inner.lock() else {
+                return false;
+            };
+            if let Some((_, last)) = guard.controlled_by
+                && last.elapsed() >= WATCHDOG_TIMEOUT
+            {
+                guard.controlled_by = None;
+                guard.last_notice = Some("Released stuck keys (watchdog timeout).".to_owned());
+                true
+            } else {
+                false
+            }
+        };
+        if expired {
+            warn!(
+                subsystem = "kvm",
+                event = "watchdog_release_all",
+                "stuck-key watchdog released all injected keys"
+            );
+            release_local_injector();
+        }
+        expired
+    }
+
+    /// Enqueues a reliable KVM event on the active FIFO outbound writer.
+    pub fn enqueue_reliable(&self, body: KvmBody) {
+        let tx = self.inner.lock().ok().and_then(|g| g.outbound_tx.clone());
+        if let Some(tx) = tx {
+            let _ = tx.try_send(proto::KvmEvent {
+                seq: self.next_event_seq(),
+                timestamp_us: now_us(),
+                source_peripheral_id: String::new(),
+                body: Some(body),
+            });
+        }
+    }
+
+    /// Reads the next sequence ID for `MOUSE_DELTA` / `MOUSE_ABS` datagrams.
+    pub fn next_mouse_seq(&self) -> u16 {
+        (self.mouse_seq.fetch_add(1, Ordering::Relaxed) & 0xFFFF) as u16
+    }
+
+    /// Reads the next sequence ID for `KVM_RELIABLE` events.
+    pub fn next_event_seq(&self) -> u64 {
+        self.seq.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Returns the currently controlled peer, if any.
+    #[must_use]
+    pub fn controlling_peer(&self) -> Option<PeerId> {
+        self.inner.lock().ok().and_then(|g| g.controlling)
+    }
+
+    /// Attaches a fresh FIFO `KVM_RELIABLE` writer task for `peer_id`.
+    pub(crate) fn attach_outbound_stream(
+        &self,
+        handle: &tokio::runtime::Handle,
+        peer_id: PeerId,
+        mut send: SendStream,
+    ) {
+        let (tx, mut rx) = mpsc::channel::<proto::KvmEvent>(KVM_QUEUE_CAP);
+        if let Ok(mut guard) = self.inner.lock() {
+            if let Some(t) = guard.watchdog_task.take() {
+                t.abort();
+            }
+            guard.controlling = Some(peer_id);
+            guard.outbound_tx = Some(tx);
+        }
+        handle.spawn(async move {
+            while let Some(msg) = rx.recv().await {
+                if write_proto_frame(&mut send, StreamKind::KvmReliable, &msg)
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            let _ = send.finish();
+        });
+    }
+
+    pub(crate) fn set_watchdog_task(&self, task: tokio::task::JoinHandle<()>) {
+        if let Ok(mut guard) = self.inner.lock()
+            && let Some(prev) = guard.watchdog_task.replace(task)
+        {
+            prev.abort();
+        }
+    }
+
+    pub(crate) fn touch_controlled_by(&self, peer_id: PeerId) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.controlled_by = Some((peer_id, Instant::now()));
+        }
+    }
+
+    pub(crate) fn current_seq(&self) -> u64 {
+        self.seq.load(Ordering::Relaxed)
+    }
+}
+
+pub(crate) fn release_local_injector() {
+    if let Some(inj) = HostShimRegistry::global().input_inject() {
+        let _ = inj.release_all();
+    }
+}
+
+pub(crate) fn now_us() -> u64 {
+    u64::try_from(now_unix_ms())
+        .unwrap_or(0)
+        .saturating_mul(1000)
+}

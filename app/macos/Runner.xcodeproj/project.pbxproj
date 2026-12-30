@@ -31,6 +31,12 @@
 		CC0500020000000000000001 /* CcKeychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0500010000000000000001 /* CcKeychain.swift */; };
 		CC0500020000000000000002 /* CcPermissions.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0500010000000000000002 /* CcPermissions.swift */; };
 		CC0500020000000000000003 /* CcBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0500010000000000000003 /* CcBridge.swift */; };
+		CC0500020000000000000004 /* CcBridgePhase2.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0500010000000000000004 /* CcBridgePhase2.swift */; };
+		CC0500020000000000000005 /* CcFilePicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0500010000000000000005 /* CcFilePicker.swift */; };
+		CC0500020000000000000006 /* CcClipboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0500010000000000000006 /* CcClipboard.swift */; };
+		CC0500020000000000000007 /* CcHidMap.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0500010000000000000007 /* CcHidMap.swift */; };
+		CC0500020000000000000008 /* CcInputShim.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0500010000000000000008 /* CcInputShim.swift */; };
+		CC0500020000000000000009 /* CcCursorShield.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0500010000000000000009 /* CcCursorShield.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -86,6 +92,12 @@
 		CC0500010000000000000001 /* CcKeychain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CcKeychain.swift; sourceTree = "<group>"; };
 		CC0500010000000000000002 /* CcPermissions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CcPermissions.swift; sourceTree = "<group>"; };
 		CC0500010000000000000003 /* CcBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CcBridge.swift; sourceTree = "<group>"; };
+		CC0500010000000000000004 /* CcBridgePhase2.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CcBridgePhase2.swift; sourceTree = "<group>"; };
+		CC0500010000000000000005 /* CcFilePicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CcFilePicker.swift; sourceTree = "<group>"; };
+		CC0500010000000000000006 /* CcClipboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CcClipboard.swift; sourceTree = "<group>"; };
+		CC0500010000000000000007 /* CcHidMap.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CcHidMap.swift; sourceTree = "<group>"; };
+		CC0500010000000000000008 /* CcInputShim.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CcInputShim.swift; sourceTree = "<group>"; };
+		CC0500010000000000000009 /* CcCursorShield.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CcCursorShield.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -189,6 +201,12 @@
 				CC0500010000000000000001 /* CcKeychain.swift */,
 				CC0500010000000000000002 /* CcPermissions.swift */,
 				CC0500010000000000000003 /* CcBridge.swift */,
+				CC0500010000000000000004 /* CcBridgePhase2.swift */,
+				CC0500010000000000000005 /* CcFilePicker.swift */,
+				CC0500010000000000000006 /* CcClipboard.swift */,
+				CC0500010000000000000007 /* CcHidMap.swift */,
+				CC0500010000000000000008 /* CcInputShim.swift */,
+				CC0500010000000000000009 /* CcCursorShield.swift */,
 			);
 			path = CrossConnect;
 			sourceTree = "<group>";
@@ -397,6 +415,12 @@
 				CC0500020000000000000001 /* CcKeychain.swift in Sources */,
 				CC0500020000000000000002 /* CcPermissions.swift in Sources */,
 				CC0500020000000000000003 /* CcBridge.swift in Sources */,
+				CC0500020000000000000004 /* CcBridgePhase2.swift in Sources */,
+				CC0500020000000000000005 /* CcFilePicker.swift in Sources */,
+				CC0500020000000000000006 /* CcClipboard.swift in Sources */,
+				CC0500020000000000000007 /* CcHidMap.swift in Sources */,
+				CC0500020000000000000008 /* CcInputShim.swift in Sources */,
+				CC0500020000000000000009 /* CcCursorShield.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -236,6 +236,9 @@ class _FakeClient implements CrossConnectClient {
   Future<String> connectPeerManual(String addr) async => _samplePeer.peerIdHex;
 
   @override
+  Future<String> reconnectPeer(String peerIdHex) async => _samplePeer.peerIdHex;
+
+  @override
   Future<int> pingPeer(String peerIdHex) async => 3;
 
   @override

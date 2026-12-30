@@ -2,7 +2,7 @@
 
 pub mod discovery;
 pub mod error;
-mod framing;
+pub mod framing;
 pub mod identity;
 mod identity_der;
 mod pairing_common;

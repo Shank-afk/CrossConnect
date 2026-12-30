@@ -7,6 +7,7 @@ mod datagram_codec;
 pub mod hid;
 pub mod identity;
 mod mesh_session;
+pub mod mime;
 pub mod paths;
 pub mod permissions;
 pub mod state;

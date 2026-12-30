@@ -35,6 +35,8 @@ pub enum PermissionTarget {
     MediaImages,
     /// Android `AccessibilityService` (Phase 2 KVM input).
     AndroidAccessibility,
+    /// Android `MANAGE_EXTERNAL_STORAGE` (Phase 2 full `/sdcard` browsing, `ADR-014`).
+    AllFilesStorage,
 }
 
 impl PermissionTarget {
@@ -51,6 +53,7 @@ impl PermissionTarget {
             Self::BatteryOptimization => "battery_optimization",
             Self::MediaImages => "media_images",
             Self::AndroidAccessibility => "android_accessibility",
+            Self::AllFilesStorage => "all_files_storage",
         }
     }
 
@@ -67,6 +70,7 @@ impl PermissionTarget {
             "battery_optimization" => Some(Self::BatteryOptimization),
             "media_images" => Some(Self::MediaImages),
             "android_accessibility" => Some(Self::AndroidAccessibility),
+            "all_files_storage" => Some(Self::AllFilesStorage),
             _ => None,
         }
     }

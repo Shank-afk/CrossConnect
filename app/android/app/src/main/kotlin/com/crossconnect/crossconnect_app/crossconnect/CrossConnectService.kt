@@ -11,7 +11,6 @@ import android.os.IBinder
 import android.os.Looper
 import android.util.Log
 import androidx.core.app.ServiceCompat
-import java.io.File
 import java.lang.ref.WeakReference
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.Executors
@@ -35,6 +34,7 @@ class CrossConnectService : Service() {
     private val listeners = CopyOnWriteArraySet<LifecycleListener>()
 
     private var multicastLock: WifiManager.MulticastLock? = null
+    private var clipboard: CcClipboard? = null
     @Volatile private var coreStarted = false
     @Volatile private var startQueued = false
     @Volatile private var stopping = false
@@ -83,7 +83,7 @@ class CrossConnectService : Service() {
         }
 
         // Fast-path check before FGS promotion or Rust startup on sticky restarts.
-        if (isStickyRestart && !hasPersistedStoreFile()) {
+        if (isStickyRestart && !CcServiceHost.hasPersistedStoreFile(this)) {
             Log.i(TAG, "START_STICKY restart with no stored database; stopping cleanly")
             stopping = true
             stopSelf()
@@ -102,6 +102,9 @@ class CrossConnectService : Service() {
 
         foregroundActive = true
         acquireMulticastLock()
+        val cb = clipboard ?: CcClipboard(applicationContext).also { clipboard = it }
+        cb.startScreenshotObserver()
+        runCatching { nativeRegisterClipboardBridge(cb) }
         scheduleBootstrap(isStickyRestart = isStickyRestart)
         return START_STICKY
     }
@@ -112,6 +115,8 @@ class CrossConnectService : Service() {
         if (serviceRef?.get() === this) {
             serviceRef = null
         }
+        clipboard?.stopScreenshotObserver()
+        clipboard = null
         releaseMulticastLock()
         try {
             lifecycleExecutor.execute { shutdownCore() }
@@ -176,30 +181,14 @@ class CrossConnectService : Service() {
     }
 
     private fun bootstrapRustCore() {
-        if (coreStarted || stopping) {
-            return
-        }
-        if (!CrossConnectApplication.ensureNativeLibraryLoaded()) {
-            Log.e(TAG, "libcc_core.so not loaded; core remains stopped")
-            return
-        }
-        try {
-            if (!prepareHost(applicationContext)) {
-                Log.w(TAG, "prepareHost returned false before nativeStartCore")
-            }
-            val started = nativeStartCore(filesDir.absolutePath, Build.MODEL ?: "Android Device")
-            synchronized(coreLock) {
-                coreStarted = started
-            }
-            if (!started) {
-                Log.e(TAG, "nativeStartCore failed")
-            }
-        } catch (err: UnsatisfiedLinkError) {
-            Log.e(TAG, "JNI bridge symbol missing: ${err.message}")
-        }
+        if (coreStarted || stopping) return
+        val started = CcServiceHost.startCore(applicationContext, ::nativeStartCore)
+        synchronized(coreLock) { coreStarted = started }
     }
 
     private fun shutdownCore(onlyIfStopping: Boolean = false) {
+        clipboard?.stopScreenshotObserver()
+        clipboard = null
         releaseMulticastLock()
         val shouldStop = synchronized(coreLock) {
             if (!coreStarted || (onlyIfStopping && !stopping)) {
@@ -218,6 +207,8 @@ class CrossConnectService : Service() {
         }
     }
     private fun shutdownCoreAndStop() {
+        clipboard?.stopScreenshotObserver()
+        clipboard = null
         releaseMulticastLock()
         try {
             lifecycleExecutor.execute {
@@ -249,11 +240,6 @@ class CrossConnectService : Service() {
         } else {
             mainHandler.post(dispatch)
         }
-    }
-
-    private fun hasPersistedStoreFile(): Boolean {
-        val db = File(filesDir, DB_FILE_NAME)
-        return db.exists() && db.length() > 0L
     }
 
     private fun promoteToForeground(): Boolean {
@@ -293,27 +279,20 @@ class CrossConnectService : Service() {
     }
 
     private fun acquireMulticastLock() {
-        if (multicastLock?.isHeld == true) return
-        val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
-        multicastLock = wifi.createMulticastLock("crossconnect_mdns").apply {
-            setReferenceCounted(false)
-            runCatching { acquire() }.onFailure { Log.w(TAG, "MulticastLock acquire failed: ${it.javaClass.simpleName}") }
-        }
+        multicastLock = CcMulticastLock.acquire(this, multicastLock)
     }
 
     private fun releaseMulticastLock() {
-        try {
-            if (multicastLock?.isHeld == true) {
-                multicastLock?.release()
-            }
-        } catch (_: Exception) {
-        }
+        CcMulticastLock.release(multicastLock)
         multicastLock = null
+    }
+
+    fun triggerReadClipboardNow() {
+        clipboard?.readAndPushOnFocus()
     }
 
     companion object {
         private const val TAG = "CrossConnectService"
-        private const val DB_FILE_NAME = "crossconnect.sqlite"
         const val ACTION_DISCONNECT = "com.crossconnect.action.DISCONNECT"
 
         @Volatile
@@ -334,43 +313,43 @@ class CrossConnectService : Service() {
             serviceRef?.get()?.refreshNotification()
         }
 
+        @JvmStatic
+        fun attachInputInjector(service: CrossConnectAccessibilityService?) {
+            if (CrossConnectApplication.ensureNativeLibraryLoaded()) {
+                runCatching { nativeRegisterInputInjectBridge(service) }
+            }
+        }
+
+        @JvmStatic
+        fun pushClipboardToNative(mime: String, data: ByteArray, concealed: Boolean, isScreenshot: Boolean) {
+            if (CrossConnectApplication.ensureNativeLibraryLoaded()) {
+                runCatching {
+                    val rc = nativePushClipboardItem(mime, data, concealed, isScreenshot)
+                    if (rc != 0) {
+                        Log.w(TAG, "nativePushClipboardItem failed rc=$rc mime=$mime bytes=${data.size}")
+                    } else {
+                        Log.i(TAG, "pushed clipboard mime=$mime bytes=${data.size} concealed=$concealed shot=$isScreenshot")
+                    }
+                }.onFailure { err ->
+                    Log.w(TAG, "nativePushClipboardItem threw ${err.javaClass.simpleName}")
+                }
+            }
+        }
+
         /**
          * Registers native Keystore/permission shims and bootstrap defaults once
          * per process without starting SQLite, QUIC, or mDNS.
          */
         fun prepareHost(context: Context): Boolean {
-            if (hostPrepared) {
-                return true
-            }
+            if (hostPrepared) return true
             synchronized(this) {
-                if (hostPrepared) {
-                    return true
-                }
-                if (!CrossConnectApplication.ensureNativeLibraryLoaded()) {
-                    return false
-                }
-                val appCtx = context.applicationContext
-                return try {
-                    val registered = nativeRegisterBridges(
-                        CcKeystore(appCtx),
-                        CcPermissions(appCtx),
-                    )
-                    val bootstrapped = nativeSetHostBootstrap(
-                        appCtx.filesDir.absolutePath,
-                        Build.MODEL ?: "Android Device",
-                    )
-                    if (!registered) {
-                        Log.w(TAG, "nativeRegisterBridges returned false")
-                    }
-                    if (!bootstrapped) {
-                        Log.w(TAG, "nativeSetHostBootstrap returned false")
-                    }
-                    hostPrepared = registered && bootstrapped
-                    hostPrepared
-                } catch (err: UnsatisfiedLinkError) {
-                    Log.e(TAG, "JNI bridge symbol missing during prepareHost: ${err.message}")
-                    false
-                }
+                if (hostPrepared) return true
+                hostPrepared = CcServiceHost.registerBridges(
+                    context,
+                    ::nativeRegisterBridges,
+                    ::nativeSetHostBootstrap,
+                )
+                return hostPrepared
             }
         }
 
@@ -391,5 +370,22 @@ class CrossConnectService : Service() {
 
         @JvmStatic
         private external fun nativeGetStatusSummary(): String
+
+        @JvmStatic
+        private external fun nativeRegisterClipboardBridge(clipboard: CcClipboard): Boolean
+
+        @JvmStatic
+        private external fun nativeRegisterInputInjectBridge(injector: Any?): Boolean
+
+        @JvmStatic
+        private external fun nativePushClipboardItem(
+            mime: String,
+            bytes: ByteArray,
+            concealed: Boolean,
+            isScreenshot: Boolean,
+        ): Int
+
+        @JvmStatic
+        private external fun nativeTriggerLocalPanic()
     }
 }

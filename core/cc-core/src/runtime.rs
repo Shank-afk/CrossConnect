@@ -17,12 +17,16 @@ use tokio::sync::{Mutex as AsyncMutex, broadcast, watch};
 use tracing::{info, warn};
 
 use crate::api_types::{NearbyPeerDto, PeerSummaryDto, RuntimeSnapshotDto};
+use crate::clipboard_service::ClipboardService;
+use crate::kvm_router::KvmRouter;
+use crate::runtime_dto::seed_default_own_roots_once;
 use crate::runtime_identity::{load_or_create_identity, sanitize_name};
 use crate::runtime_pairing::PairingState;
 use crate::runtime_pairing_init::{default_bind_ip, pairing_status_dto};
 use crate::runtime_sessions::LivePeerState;
 use crate::store::{DB_FILE_NAME, Store, now_unix_ms, resolve_data_dir};
 use crate::telemetry::init_telemetry;
+use crate::transfer_mgr::TransferManager;
 
 pub(crate) use crate::runtime_dto::permission_snapshot_dto;
 
@@ -68,6 +72,10 @@ pub struct CoreRuntime {
     pub(crate) pairing_open: AtomicBool,
     pub(crate) active_pair_port: AtomicU16,
     pub(crate) pairing: Arc<AsyncMutex<PairingState>>,
+    pub(crate) storage: Arc<cc_platform::FsStorageProvider>,
+    pub(crate) transfer_mgr: Arc<TransferManager>,
+    pub(crate) clipboard_svc: Arc<ClipboardService>,
+    pub(crate) kvm_router: Arc<KvmRouter>,
     events_tx: broadcast::Sender<()>,
     shutdown_tx: watch::Sender<bool>,
 }
@@ -204,12 +212,17 @@ impl CoreRuntime {
 
         let (events_tx, _) = broadcast::channel(64);
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let canonical_data_dir = std::fs::canonicalize(&data_dir).unwrap_or(data_dir);
+        let storage = Arc::new(cc_platform::FsStorageProvider::new(
+            canonical_data_dir.clone(),
+        ));
+        seed_default_own_roots_once(&store, &storage);
 
         let tokio_handle = tokio_rt.handle().clone();
         let rt = Arc::new(Self {
             tokio_handle,
             tokio_rt: StdMutex::new(Some(tokio_rt)),
-            data_dir: std::fs::canonicalize(&data_dir).unwrap_or(data_dir),
+            data_dir: canonical_data_dir,
             store,
             transport,
             bind_ip: cfg.bind_ip,
@@ -228,12 +241,17 @@ impl CoreRuntime {
             pairing_open: AtomicBool::new(false),
             active_pair_port: AtomicU16::new(0),
             pairing: Arc::new(AsyncMutex::new(PairingState::new())),
+            storage,
+            transfer_mgr: Arc::new(TransferManager::new()),
+            clipboard_svc: Arc::new(ClipboardService::new()),
+            kvm_router: Arc::new(KvmRouter::new()),
             events_tx,
             shutdown_tx,
         });
 
         rt.spawn_app_accept_loop(shutdown_rx.clone());
         rt.spawn_housekeeping_loop(shutdown_rx.clone());
+        rt.spawn_auto_reconnect_loop(shutdown_rx.clone());
         if cfg.enable_mdns {
             rt.start_mdns(shutdown_rx);
         }
@@ -324,12 +342,15 @@ impl CoreRuntime {
 
     /// Triggers graceful shutdown of pairing, accept loops, QUIC endpoints, and mDNS thread.
     pub fn shutdown(&self) {
+        self.kvm_router
+            .trigger_local_panic("Runtime shutting down.");
         let _ = self.shutdown_tx.send(true);
         self.set_pairing_window_state(false, 0);
         let rt_opt = self.tokio_rt.lock().ok().and_then(|mut g| g.take());
         let mdns_opt = self.mdns_thread.lock().ok().and_then(|mut g| g.take());
+        let in_async = tokio::runtime::Handle::try_current().is_ok();
         if let Some(tokio_rt) = rt_opt {
-            if tokio::runtime::Handle::try_current().is_ok() {
+            if in_async {
                 if let Ok(mut guard) = self.pairing.try_lock() {
                     guard.clear_pending();
                     guard.abort_initiators();
@@ -348,17 +369,12 @@ impl CoreRuntime {
                 });
                 self.transport.close();
                 drop(tokio_rt);
-                if let Some(join) = mdns_opt {
-                    let _ = join.join();
-                }
             }
         } else {
             self.transport.close();
-            if tokio::runtime::Handle::try_current().is_err()
-                && let Some(join) = mdns_opt
-            {
-                let _ = join.join();
-            }
+        }
+        if !in_async && let Some(join) = mdns_opt {
+            let _ = join.join();
         }
     }
 
@@ -375,12 +391,10 @@ impl CoreRuntime {
 
 impl Drop for CoreRuntime {
     fn drop(&mut self) {
-        if let Some(tokio_rt) = self.tokio_rt.get_mut().ok().and_then(Option::take) {
-            if tokio::runtime::Handle::try_current().is_ok() {
-                tokio_rt.shutdown_background();
-            } else {
-                drop(tokio_rt);
-            }
+        if let Some(rt) = self.tokio_rt.get_mut().ok().and_then(Option::take)
+            && tokio::runtime::Handle::try_current().is_ok()
+        {
+            rt.shutdown_background();
         }
     }
 }

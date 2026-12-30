@@ -4,8 +4,11 @@ import 'package:crossconnect_app/src/rust/api.dart';
 import 'package:crossconnect_app/src/state/crossconnect_client.dart';
 import 'package:crossconnect_app/src/state/host_channel.dart';
 import 'package:crossconnect_app/src/state/models.dart';
+import 'package:crossconnect_app/src/state/phase2_client.dart';
 import 'package:crossconnect_app/src/ui/device_detail_screen.dart';
 import 'package:crossconnect_app/src/ui/devices_screen.dart';
+import 'package:crossconnect_app/src/ui/files_hub_tab.dart';
+import 'package:crossconnect_app/src/ui/kvm_screen.dart';
 import 'package:crossconnect_app/src/ui/onboarding_screen.dart';
 import 'package:crossconnect_app/src/ui/pair_sheet.dart';
 import 'package:crossconnect_app/src/ui/settings_screen.dart';
@@ -21,9 +24,11 @@ class CrossConnectShell extends StatefulWidget {
     required this.client,
     required this.defaultDataDir,
     required this.defaultDeviceName,
+    this.phase2Client = const FrbPhase2Client(),
   });
 
   final CrossConnectClient client;
+  final Phase2Client phase2Client;
   final String defaultDataDir;
   final String defaultDeviceName;
 
@@ -60,9 +65,7 @@ class _CrossConnectShellState extends State<CrossConnectShell> {
   }
 
   void _handleIncomingPairUri(String uri) {
-    if (!mounted) {
-      return;
-    }
+    if (!mounted) return;
     final snap = _snapshot;
     if (snap == null || !snap.local.onboardingCompleted) {
       _queuedPairUri = uri;
@@ -77,11 +80,10 @@ class _CrossConnectShellState extends State<CrossConnectShell> {
   }
 
   void _showErrorSnackBar(String message) {
-    if (!mounted) {
-      return;
+    if (mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(message)));
     }
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(message)));
   }
 
   Future<void> _bootstrap() async {
@@ -99,9 +101,7 @@ class _CrossConnectShellState extends State<CrossConnectShell> {
         dataDir: widget.defaultDataDir,
         defaultName: widget.defaultDeviceName,
       );
-      if (!mounted) {
-        return;
-      }
+      if (!mounted) return;
       setState(() {
         _health = health;
         _setSnapshot(snap);
@@ -134,17 +134,15 @@ class _CrossConnectShellState extends State<CrossConnectShell> {
       if (pendingUri != null && mounted) {
         if (snap.local.onboardingCompleted) {
           _queuedPairUri = null;
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) _openPair(initialUri: pendingUri);
-          });
+          WidgetsBinding.instance.addPostFrameCallback(
+            (_) => mounted ? _openPair(initialUri: pendingUri) : null,
+          );
         } else {
           _queuedPairUri = pendingUri;
         }
       }
     } catch (err) {
-      if (mounted) {
-        setState(() => _loadError = '$err');
-      }
+      if (mounted) setState(() => _loadError = '$err');
     }
   }
 
@@ -152,9 +150,7 @@ class _CrossConnectShellState extends State<CrossConnectShell> {
     try {
       await widget.client.refreshDiscovery();
       final next = await widget.client.getSnapshot();
-      if (mounted) {
-        setState(() => _setSnapshot(next));
-      }
+      if (mounted) setState(() => _setSnapshot(next));
     } catch (err) {
       _showErrorSnackBar('Could not refresh devices: $err');
     }
@@ -254,11 +250,13 @@ class _CrossConnectShellState extends State<CrossConnectShell> {
     );
   }
 
+  Future<void> _connect(Future<String> Function() fn) async {
+    await fn();
+    await _reloadSnapshot();
+  }
+
   Future<void> _confirmAndRevoke(CcPeerSummary peer) async {
-    final confirmed = await showUnpairPeerDialog(context, peer.displayName);
-    if (!confirmed) {
-      return;
-    }
+    if (!await showUnpairPeerDialog(context, peer.displayName)) return;
     try {
       await widget.client.revokePeer(peer.peerIdHex);
       await _reloadSnapshot();
@@ -308,17 +306,25 @@ class _CrossConnectShellState extends State<CrossConnectShell> {
         snapshot: snap,
         onOpenPair: _openPair,
         onOpenDetail: _openDetail,
-        onConnectManual: (addr) async {
-          await widget.client.connectPeerManual(addr);
-          await _reloadSnapshot();
-        },
+        onConnectManual: (addr) =>
+            _connect(() => widget.client.connectPeerManual(addr)),
+        onReconnect: (p) =>
+            _connect(() => widget.client.reconnectPeer(p.peerIdHex)),
         onRevoke: _confirmAndRevoke,
         onRefresh: _reloadSnapshot,
         onOpenPermissionSettings: widget.client.openPermissionSettings,
       ),
-      kvmDisplayPlannedTab,
+      KvmScreen(
+        client: widget.phase2Client,
+        snapshot: snap,
+        onOpenPermissionSettings: widget.client.openPermissionSettings,
+      ),
       peripheralHubPlannedTab,
-      filesHistoryPlannedTab,
+      FilesHubTab(
+        client: widget.phase2Client,
+        snapshot: snap,
+        onOpenPermissionSettings: widget.client.openPermissionSettings,
+      ),
       SettingsScreen(
         local: snap.local,
         permissions: snap.permissions,
@@ -346,8 +352,7 @@ class _CrossConnectShellState extends State<CrossConnectShell> {
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final wide = constraints.maxWidth >= 720;
-        if (wide) {
+        if (constraints.maxWidth >= 720) {
           return Scaffold(
             body: SafeArea(
               child: Row(
@@ -357,10 +362,10 @@ class _CrossConnectShellState extends State<CrossConnectShell> {
                     onDestinationSelected: (i) => setState(() => _index = i),
                     labelType: .all,
                     destinations: [
-                      for (final (icon, selectedIcon, label) in destinations)
+                      for (final (icon, sel, label) in destinations)
                         NavigationRailDestination(
                           icon: Icon(icon),
-                          selectedIcon: Icon(selectedIcon),
+                          selectedIcon: Icon(sel),
                           label: Text(label),
                         ),
                     ],
@@ -378,10 +383,10 @@ class _CrossConnectShellState extends State<CrossConnectShell> {
             selectedIndex: _index,
             onDestinationSelected: (i) => setState(() => _index = i),
             destinations: [
-              for (final (icon, selectedIcon, label) in destinations)
+              for (final (icon, sel, label) in destinations)
                 NavigationDestination(
                   icon: Icon(icon),
-                  selectedIcon: Icon(selectedIcon),
+                  selectedIcon: Icon(sel),
                   label: label,
                 ),
             ],

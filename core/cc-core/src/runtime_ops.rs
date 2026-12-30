@@ -130,6 +130,7 @@ impl CoreRuntime {
                 .revoke_peer(peer_id)
                 .map_err(|e| e.to_string())?;
             let _ = self.store.delete_peer(peer_id).map_err(|e| e.to_string())?;
+            self.clear_last_peer_addr(peer_id);
             self.remove_all_live_conns(peer_id);
         }
         self.notify_changed();
@@ -175,7 +176,8 @@ impl CoreRuntime {
     }
 
     /// Triggers an immediate snapshot broadcast after UI requests discovery refresh.
-    pub fn refresh_discovery(&self) {
+    pub fn refresh_discovery(self: &Arc<Self>) {
+        self.trigger_saved_reconnect_once();
         self.notify_changed();
     }
 
@@ -241,6 +243,9 @@ impl CoreRuntime {
             self.store
                 .upsert_paired_peer(&record, &display, os_kind, now_unix_ms())
                 .map_err(|err| format!("failed to persist paired peer: {err}"))?;
+            if record.local_role == cc_protocol::permissions::PeerRole::Own {
+                let _ = self.seed_default_roots_for_peer(peer_id);
+            }
             self.transport
                 .pins()
                 .upsert(peer_id, record.cert_hash)
@@ -253,6 +258,7 @@ impl CoreRuntime {
         // without waiting for mDNS (essential on multicast-filtered Wi-Fi routers).
         if let Some(raw_addr) = peer_addr {
             let target = post_pair_target_addr(raw_addr, app_port);
+            self.save_last_peer_addr(peer_id, target, Some(app_port));
             let rt = self.clone();
             self.tokio_handle.spawn(async move {
                 if !is_initiator {

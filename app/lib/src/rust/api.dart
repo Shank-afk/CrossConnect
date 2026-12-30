@@ -4,6 +4,7 @@
 // ignore_for_file: invalid_use_of_internal_member, unused_import, unnecessary_import
 
 import 'api_types.dart';
+import 'api_types_phase2.dart';
 import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
@@ -106,6 +107,10 @@ Future<PeerSummaryDto> setPeerSharedRoots({
 Future<String> connectPeerManual({required String addr}) =>
     RustLib.instance.api.crateApiConnectPeerManual(addr: addr);
 
+/// Reconnects an already-paired peer using its persisted last-known LAN address.
+Future<String> reconnectPeer({required String peerIdHex}) =>
+    RustLib.instance.api.crateApiReconnectPeer(peerIdHex: peerIdHex);
+
 /// Pings `peer_id_hex` over `CONTROL` and returns measured RTT in ms.
 Future<int> pingPeer({required String peerIdHex}) =>
     RustLib.instance.api.crateApiPingPeer(peerIdHex: peerIdHex);
@@ -125,6 +130,175 @@ Future<void> openPermissionSettings({required String targetId}) =>
 /// Gracefully shuts down the global runtime.
 Future<void> shutdownRuntime() =>
     RustLib.instance.api.crateApiShutdownRuntime();
+
+Future<List<RemoteRootDto>> listRemoteRoots({required String peerIdHex}) =>
+    RustLib.instance.api.crateApiListRemoteRoots(peerIdHex: peerIdHex);
+
+Future<DirListingDto> listRemoteDir({
+  required String peerIdHex,
+  required String rootId,
+  required String relPath,
+  required String cursor,
+}) => RustLib.instance.api.crateApiListRemoteDir(
+  peerIdHex: peerIdHex,
+  rootId: rootId,
+  relPath: relPath,
+  cursor: cursor,
+);
+
+Future<FilePreviewRangeDto> readRemotePreview({
+  required String peerIdHex,
+  required String rootId,
+  required String relPath,
+  required BigInt offset,
+  required int length,
+}) => RustLib.instance.api.crateApiReadRemotePreview(
+  peerIdHex: peerIdHex,
+  rootId: rootId,
+  relPath: relPath,
+  offset: offset,
+  length: length,
+);
+
+Future<void> remoteMkdir({
+  required String peerIdHex,
+  required String rootId,
+  required String relPath,
+}) => RustLib.instance.api.crateApiRemoteMkdir(
+  peerIdHex: peerIdHex,
+  rootId: rootId,
+  relPath: relPath,
+);
+
+Future<void> remoteMove({
+  required String peerIdHex,
+  required String rootId,
+  required String srcRel,
+  required String dstRel,
+  required String policy,
+}) => RustLib.instance.api.crateApiRemoteMove(
+  peerIdHex: peerIdHex,
+  rootId: rootId,
+  srcRel: srcRel,
+  dstRel: dstRel,
+  policy: policy,
+);
+
+Future<void> remoteCopy({
+  required String peerIdHex,
+  required String rootId,
+  required String srcRel,
+  required String dstRel,
+  required String policy,
+}) => RustLib.instance.api.crateApiRemoteCopy(
+  peerIdHex: peerIdHex,
+  rootId: rootId,
+  srcRel: srcRel,
+  dstRel: dstRel,
+  policy: policy,
+);
+
+Future<void> remoteDelete({
+  required String peerIdHex,
+  required String rootId,
+  required String relPath,
+  required bool recursive,
+}) => RustLib.instance.api.crateApiRemoteDelete(
+  peerIdHex: peerIdHex,
+  rootId: rootId,
+  relPath: relPath,
+  recursive: recursive,
+);
+
+Future<String> startUpload({
+  required String peerIdHex,
+  required String rootId,
+  required String remoteDir,
+  required String localFilePath,
+  required String conflictPolicy,
+}) => RustLib.instance.api.crateApiStartUpload(
+  peerIdHex: peerIdHex,
+  rootId: rootId,
+  remoteDir: remoteDir,
+  localFilePath: localFilePath,
+  conflictPolicy: conflictPolicy,
+);
+
+Future<String> startDownload({
+  required String peerIdHex,
+  required String rootId,
+  required String remotePath,
+  String? localDestDir,
+}) => RustLib.instance.api.crateApiStartDownload(
+  peerIdHex: peerIdHex,
+  rootId: rootId,
+  remotePath: remotePath,
+  localDestDir: localDestDir,
+);
+
+Future<bool> pauseTransfer({required String eventId}) =>
+    RustLib.instance.api.crateApiPauseTransfer(eventId: eventId);
+
+Future<void> resumeTransfer({required String eventId}) =>
+    RustLib.instance.api.crateApiResumeTransfer(eventId: eventId);
+
+Future<bool> cancelTransfer({required String eventId}) =>
+    RustLib.instance.api.crateApiCancelTransfer(eventId: eventId);
+
+Future<List<ActiveTransferDto>> listActiveTransfers() =>
+    RustLib.instance.api.crateApiListActiveTransfers();
+
+Future<String> getDefaultDownloadDir() =>
+    RustLib.instance.api.crateApiGetDefaultDownloadDir();
+
+Future<String> setDefaultDownloadDir({required String path}) =>
+    RustLib.instance.api.crateApiSetDefaultDownloadDir(path: path);
+
+Future<List<MeshSessionDto>> listMeshSessions({required int limit}) =>
+    RustLib.instance.api.crateApiListMeshSessions(limit: limit);
+
+Future<List<TransferHistoryItemDto>> searchTransferHistory({
+  String? query,
+  String? direction,
+  String? status,
+  String? peerIdHex,
+  required int limit,
+}) => RustLib.instance.api.crateApiSearchTransferHistory(
+  query: query,
+  direction: direction,
+  status: status,
+  peerIdHex: peerIdHex,
+  limit: limit,
+);
+
+Future<void> deleteHistoryEvent({
+  required String eventId,
+  required bool allOwnDevices,
+}) => RustLib.instance.api.crateApiDeleteHistoryEvent(
+  eventId: eventId,
+  allOwnDevices: allOwnDevices,
+);
+
+Future<void> clearHistory({required bool allOwnDevices}) =>
+    RustLib.instance.api.crateApiClearHistory(allOwnDevices: allOwnDevices);
+
+Future<ClipboardStatusDto> getClipboardStatus() =>
+    RustLib.instance.api.crateApiGetClipboardStatus();
+
+Future<void> setClipboardPaused({required bool paused}) =>
+    RustLib.instance.api.crateApiSetClipboardPaused(paused: paused);
+
+Future<bool> sendClipboardNow() =>
+    RustLib.instance.api.crateApiSendClipboardNow();
+
+Future<KvmStatusDto> getKvmStatus() =>
+    RustLib.instance.api.crateApiGetKvmStatus();
+
+Future<KvmLayoutDto> saveKvmLayout({required KvmLayoutDto layout}) =>
+    RustLib.instance.api.crateApiSaveKvmLayout(layout: layout);
+
+Future<void> setKvmFocus({String? targetPeerHex}) =>
+    RustLib.instance.api.crateApiSetKvmFocus(targetPeerHex: targetPeerHex);
 
 /// Lightweight runtime health and version snapshot for the UI shell.
 class HealthStatus {

@@ -135,6 +135,33 @@ impl PeerConnection {
         Ok((kind, send, recv))
     }
 
+    /// Accepts a unidirectional stream and validates its `StreamKind` prefix.
+    ///
+    /// Only `StreamKind::FileBulk` is permitted on unidirectional streams.
+    pub async fn accept_uni_stream(&self) -> Result<(StreamKind, RecvStream), NetError> {
+        let mut recv = self
+            .conn
+            .accept_uni()
+            .await
+            .map_err(|err| NetError::Transport(format!("accept_uni failed: {err}")))?;
+        let kind = match read_stream_kind(&mut recv).await {
+            Ok(kind) => kind,
+            Err(err) => {
+                if matches!(err, NetError::Protocol(_)) {
+                    let _ = recv.stop(VarInt::from_u32(ERR_PROTOCOL_VIOLATION));
+                }
+                return Err(err);
+            }
+        };
+        if kind != StreamKind::FileBulk {
+            let _ = recv.stop(VarInt::from_u32(ERR_PROTOCOL_VIOLATION));
+            return Err(NetError::Transport(format!(
+                "unexpected unidirectional stream kind: {kind:?}"
+            )));
+        }
+        Ok((kind, recv))
+    }
+
     /// Encodes and sends a compact binary datagram clamped to `min(conn.max_datagram_size(), 1200)`.
     pub fn send_datagram(&self, datagram: &Datagram) -> Result<(), NetError> {
         let Some(max_bytes) = self.max_datagram_size() else {

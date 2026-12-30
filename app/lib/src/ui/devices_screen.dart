@@ -26,6 +26,7 @@ class DevicesScreen extends StatefulWidget {
     required this.onOpenPair,
     required this.onOpenDetail,
     required this.onConnectManual,
+    required this.onReconnect,
     required this.onRevoke,
     required this.onRefresh,
     required this.onOpenPermissionSettings,
@@ -35,6 +36,7 @@ class DevicesScreen extends StatefulWidget {
   final void Function({String? initialAddr}) onOpenPair;
   final void Function(CcPeerSummary peer) onOpenDetail;
   final Future<void> Function(String addr) onConnectManual;
+  final Future<void> Function(CcPeerSummary peer) onReconnect;
   final Future<void> Function(CcPeerSummary peer) onRevoke;
   final Future<void> Function() onRefresh;
   final Future<void> Function(String targetId) onOpenPermissionSettings;
@@ -82,6 +84,24 @@ class _DevicesScreenState extends State<DevicesScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text('Connect failed: $err')));
+      }
+    }
+  }
+
+  Future<void> _reconnect(CcPeerSummary peer) async {
+    try {
+      await widget.onReconnect(peer);
+    } catch (err) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Reconnect failed: $err'),
+            action: SnackBarAction(
+              label: 'Add by IP',
+              onPressed: _showAddByIpDialog,
+            ),
+          ),
+        );
       }
     }
   }
@@ -239,6 +259,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
                       child: PairedPeerCard(
                         peer: peer,
                         onTap: () => widget.onOpenDetail(peer),
+                        onReconnect: () => _reconnect(peer),
                         onRevoke: () => widget.onRevoke(peer),
                       ),
                     ),

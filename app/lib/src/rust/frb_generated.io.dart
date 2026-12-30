@@ -5,6 +5,7 @@
 
 import 'api.dart';
 import 'api_types.dart';
+import 'api_types_phase2.dart';
 
 import 'dart:async';
 import 'dart:convert';
@@ -33,10 +34,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String dco_decode_String(dynamic raw);
 
   @protected
+  ActiveTransferDto dco_decode_active_transfer_dto(dynamic raw);
+
+  @protected
   bool dco_decode_bool(dynamic raw);
 
   @protected
   PlatformInt64 dco_decode_box_autoadd_i_64(dynamic raw);
+
+  @protected
+  KvmLayoutDto dco_decode_box_autoadd_kvm_layout_dto(dynamic raw);
 
   @protected
   PeerPermissionsDto dco_decode_box_autoadd_peer_permissions_dto(dynamic raw);
@@ -57,6 +64,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int dco_decode_box_autoadd_u_32(dynamic raw);
 
   @protected
+  ClipboardStatusDto dco_decode_clipboard_status_dto(dynamic raw);
+
+  @protected
+  DirListingDto dco_decode_dir_listing_dto(dynamic raw);
+
+  @protected
+  FileEntryDto dco_decode_file_entry_dto(dynamic raw);
+
+  @protected
+  FilePreviewRangeDto dco_decode_file_preview_range_dto(dynamic raw);
+
+  @protected
   HealthStatus dco_decode_health_status(dynamic raw);
 
   @protected
@@ -66,7 +85,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PlatformInt64 dco_decode_i_64(dynamic raw);
 
   @protected
+  KvmLayoutDto dco_decode_kvm_layout_dto(dynamic raw);
+
+  @protected
+  KvmStatusDto dco_decode_kvm_status_dto(dynamic raw);
+
+  @protected
   List<String> dco_decode_list_String(dynamic raw);
+
+  @protected
+  List<ActiveTransferDto> dco_decode_list_active_transfer_dto(dynamic raw);
+
+  @protected
+  List<FileEntryDto> dco_decode_list_file_entry_dto(dynamic raw);
+
+  @protected
+  List<MeshSessionDto> dco_decode_list_mesh_session_dto(dynamic raw);
 
   @protected
   List<NearbyPeerDto> dco_decode_list_nearby_peer_dto(dynamic raw);
@@ -81,10 +115,21 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Uint8List dco_decode_list_prim_u_8_strict(dynamic raw);
 
   @protected
+  List<RemoteRootDto> dco_decode_list_remote_root_dto(dynamic raw);
+
+  @protected
   List<SharedRootDto> dco_decode_list_shared_root_dto(dynamic raw);
 
   @protected
+  List<TransferHistoryItemDto> dco_decode_list_transfer_history_item_dto(
+    dynamic raw,
+  );
+
+  @protected
   LocalDeviceDto dco_decode_local_device_dto(dynamic raw);
+
+  @protected
+  MeshSessionDto dco_decode_mesh_session_dto(dynamic raw);
 
   @protected
   NearbyPeerDto dco_decode_nearby_peer_dto(dynamic raw);
@@ -144,6 +189,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   QrOfferDto dco_decode_qr_offer_dto(dynamic raw);
 
   @protected
+  RemoteRootDto dco_decode_remote_root_dto(dynamic raw);
+
+  @protected
   RuntimeSnapshotDto dco_decode_runtime_snapshot_dto(dynamic raw);
 
   @protected
@@ -153,6 +201,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   StorageModeDto dco_decode_storage_mode_dto(dynamic raw);
 
   @protected
+  TransferHistoryItemDto dco_decode_transfer_history_item_dto(dynamic raw);
+
+  @protected
   TransportKindDto dco_decode_transport_kind_dto(dynamic raw);
 
   @protected
@@ -160,6 +211,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int dco_decode_u_32(dynamic raw);
+
+  @protected
+  BigInt dco_decode_u_64(dynamic raw);
 
   @protected
   int dco_decode_u_8(dynamic raw);
@@ -178,10 +232,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String sse_decode_String(SseDeserializer deserializer);
 
   @protected
+  ActiveTransferDto sse_decode_active_transfer_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   bool sse_decode_bool(SseDeserializer deserializer);
 
   @protected
   PlatformInt64 sse_decode_box_autoadd_i_64(SseDeserializer deserializer);
+
+  @protected
+  KvmLayoutDto sse_decode_box_autoadd_kvm_layout_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   PeerPermissionsDto sse_decode_box_autoadd_peer_permissions_dto(
@@ -210,6 +274,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int sse_decode_box_autoadd_u_32(SseDeserializer deserializer);
 
   @protected
+  ClipboardStatusDto sse_decode_clipboard_status_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  DirListingDto sse_decode_dir_listing_dto(SseDeserializer deserializer);
+
+  @protected
+  FileEntryDto sse_decode_file_entry_dto(SseDeserializer deserializer);
+
+  @protected
+  FilePreviewRangeDto sse_decode_file_preview_range_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   HealthStatus sse_decode_health_status(SseDeserializer deserializer);
 
   @protected
@@ -219,7 +299,28 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PlatformInt64 sse_decode_i_64(SseDeserializer deserializer);
 
   @protected
+  KvmLayoutDto sse_decode_kvm_layout_dto(SseDeserializer deserializer);
+
+  @protected
+  KvmStatusDto sse_decode_kvm_status_dto(SseDeserializer deserializer);
+
+  @protected
   List<String> sse_decode_list_String(SseDeserializer deserializer);
+
+  @protected
+  List<ActiveTransferDto> sse_decode_list_active_transfer_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<FileEntryDto> sse_decode_list_file_entry_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<MeshSessionDto> sse_decode_list_mesh_session_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   List<NearbyPeerDto> sse_decode_list_nearby_peer_dto(
@@ -240,12 +341,25 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer);
 
   @protected
+  List<RemoteRootDto> sse_decode_list_remote_root_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<SharedRootDto> sse_decode_list_shared_root_dto(
     SseDeserializer deserializer,
   );
 
   @protected
+  List<TransferHistoryItemDto> sse_decode_list_transfer_history_item_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   LocalDeviceDto sse_decode_local_device_dto(SseDeserializer deserializer);
+
+  @protected
+  MeshSessionDto sse_decode_mesh_session_dto(SseDeserializer deserializer);
 
   @protected
   NearbyPeerDto sse_decode_nearby_peer_dto(SseDeserializer deserializer);
@@ -319,6 +433,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   QrOfferDto sse_decode_qr_offer_dto(SseDeserializer deserializer);
 
   @protected
+  RemoteRootDto sse_decode_remote_root_dto(SseDeserializer deserializer);
+
+  @protected
   RuntimeSnapshotDto sse_decode_runtime_snapshot_dto(
     SseDeserializer deserializer,
   );
@@ -330,6 +447,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   StorageModeDto sse_decode_storage_mode_dto(SseDeserializer deserializer);
 
   @protected
+  TransferHistoryItemDto sse_decode_transfer_history_item_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   TransportKindDto sse_decode_transport_kind_dto(SseDeserializer deserializer);
 
   @protected
@@ -337,6 +459,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int sse_decode_u_32(SseDeserializer deserializer);
+
+  @protected
+  BigInt sse_decode_u_64(SseDeserializer deserializer);
 
   @protected
   int sse_decode_u_8(SseDeserializer deserializer);
@@ -360,11 +485,23 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_String(String self, SseSerializer serializer);
 
   @protected
+  void sse_encode_active_transfer_dto(
+    ActiveTransferDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_bool(bool self, SseSerializer serializer);
 
   @protected
   void sse_encode_box_autoadd_i_64(
     PlatformInt64 self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_kvm_layout_dto(
+    KvmLayoutDto self,
     SseSerializer serializer,
   );
 
@@ -399,6 +536,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer);
 
   @protected
+  void sse_encode_clipboard_status_dto(
+    ClipboardStatusDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_dir_listing_dto(DirListingDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_file_entry_dto(FileEntryDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_file_preview_range_dto(
+    FilePreviewRangeDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_health_status(HealthStatus self, SseSerializer serializer);
 
   @protected
@@ -408,7 +563,31 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_i_64(PlatformInt64 self, SseSerializer serializer);
 
   @protected
+  void sse_encode_kvm_layout_dto(KvmLayoutDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_kvm_status_dto(KvmStatusDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_list_String(List<String> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_active_transfer_dto(
+    List<ActiveTransferDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_file_entry_dto(
+    List<FileEntryDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_mesh_session_dto(
+    List<MeshSessionDto> self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_list_nearby_peer_dto(
@@ -435,14 +614,32 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_remote_root_dto(
+    List<RemoteRootDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_shared_root_dto(
     List<SharedRootDto> self,
     SseSerializer serializer,
   );
 
   @protected
+  void sse_encode_list_transfer_history_item_dto(
+    List<TransferHistoryItemDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_local_device_dto(
     LocalDeviceDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_mesh_session_dto(
+    MeshSessionDto self,
     SseSerializer serializer,
   );
 
@@ -537,6 +734,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_qr_offer_dto(QrOfferDto self, SseSerializer serializer);
 
   @protected
+  void sse_encode_remote_root_dto(RemoteRootDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_runtime_snapshot_dto(
     RuntimeSnapshotDto self,
     SseSerializer serializer,
@@ -552,6 +752,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_transfer_history_item_dto(
+    TransferHistoryItemDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_transport_kind_dto(
     TransportKindDto self,
     SseSerializer serializer,
@@ -562,6 +768,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_u_32(int self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_u_64(BigInt self, SseSerializer serializer);
 
   @protected
   void sse_encode_u_8(int self, SseSerializer serializer);

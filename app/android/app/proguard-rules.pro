@@ -43,4 +43,28 @@
 -keep class com.crossconnect.crossconnect_app.crossconnect.CrossConnectService$Companion {
     public void onNativeStatusChanged();
     public boolean prepareHost(android.content.Context);
+    public void attachInputInjector(com.crossconnect.crossconnect_app.crossconnect.CrossConnectAccessibilityService);
+    public void pushClipboardToNative(java.lang.String, byte[], boolean, boolean);
+}
+
+-keep class com.crossconnect.crossconnect_app.crossconnect.CcClipboard {
+    public <init>(android.content.Context);
+    public boolean readAndPushNow();
+    public boolean writeRemoteItem(java.lang.String, byte[]);
+}
+
+-keep class com.crossconnect.crossconnect_app.crossconnect.CrossConnectAccessibilityService {
+    public <init>();
+    public boolean injectHidKey(int, int, boolean, int);
+    public boolean injectMouseDelta(int, int, int, int, int);
+    public boolean injectMouseAbs(int, int, int, int);
+    public boolean injectMouseButton(int, boolean);
+    public void releaseAll();
+}
+
+-keepclassmembers class com.crossconnect.crossconnect_app.crossconnect.CrossConnectService {
+    private static native boolean nativeRegisterClipboardBridge(com.crossconnect.crossconnect_app.crossconnect.CcClipboard);
+    private static native boolean nativeRegisterInputInjectBridge(java.lang.Object);
+    private static native int nativePushClipboardItem(java.lang.String, byte[], boolean, boolean);
+    private static native void nativeTriggerLocalPanic();
 }

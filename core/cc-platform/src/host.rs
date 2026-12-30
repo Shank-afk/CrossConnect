@@ -5,8 +5,8 @@ use std::sync::{Arc, OnceLock, RwLock};
 use zeroize::Zeroizing;
 
 use crate::traits::{
-    PermissionEntry, PermissionProbe, PermissionState, PermissionStatusSnapshot, PermissionTarget,
-    PlatformError, PlatformResult, SecretStore,
+    ClipboardBridge, InputCapture, InputInject, PermissionEntry, PermissionProbe, PermissionState,
+    PermissionStatusSnapshot, PermissionTarget, PlatformError, PlatformResult, SecretStore,
 };
 
 /// Process-wide registry populated by macOS Swift (`CcKeychain`/`CcPermissions`) or
@@ -15,6 +15,9 @@ use crate::traits::{
 pub struct HostShimRegistry {
     secret_store: RwLock<Option<Arc<dyn SecretStore>>>,
     permission_probe: RwLock<Option<Arc<dyn PermissionProbe>>>,
+    clipboard_bridge: RwLock<Option<Arc<dyn ClipboardBridge>>>,
+    input_capture: RwLock<Option<Arc<dyn InputCapture>>>,
+    input_inject: RwLock<Option<Arc<dyn InputInject>>>,
 }
 
 static GLOBAL_SHIMS: OnceLock<HostShimRegistry> = OnceLock::new();
@@ -61,6 +64,61 @@ impl HostShimRegistry {
             .ok()
             .and_then(|g| g.clone())
             .unwrap_or_else(|| Arc::new(FallbackPermissionProbe))
+    }
+
+    /// Registers the native OS [`ClipboardBridge`] backend.
+    pub fn set_clipboard_bridge(&self, bridge: Arc<dyn ClipboardBridge>) -> PlatformResult<()> {
+        let mut guard = self
+            .clipboard_bridge
+            .write()
+            .map_err(|_| PlatformError::Unavailable("clipboard lock poisoned".to_owned()))?;
+        *guard = Some(bridge);
+        Ok(())
+    }
+
+    /// Returns the registered native [`ClipboardBridge`], if any.
+    #[must_use]
+    pub fn clipboard_bridge(&self) -> Option<Arc<dyn ClipboardBridge>> {
+        self.clipboard_bridge.read().ok().and_then(|g| g.clone())
+    }
+
+    /// Registers the native OS [`InputCapture`] backend.
+    pub fn set_input_capture(&self, cap: Arc<dyn InputCapture>) -> PlatformResult<()> {
+        let mut guard = self
+            .input_capture
+            .write()
+            .map_err(|_| PlatformError::Unavailable("input capture lock poisoned".to_owned()))?;
+        *guard = Some(cap);
+        Ok(())
+    }
+
+    /// Returns the registered native [`InputCapture`], if any.
+    #[must_use]
+    pub fn input_capture(&self) -> Option<Arc<dyn InputCapture>> {
+        self.input_capture.read().ok().and_then(|g| g.clone())
+    }
+
+    /// Registers the native OS [`InputInject`] backend.
+    pub fn set_input_inject(&self, inj: Arc<dyn InputInject>) -> PlatformResult<()> {
+        let mut guard = self
+            .input_inject
+            .write()
+            .map_err(|_| PlatformError::Unavailable("input inject lock poisoned".to_owned()))?;
+        *guard = Some(inj);
+        Ok(())
+    }
+
+    /// Clears the registered native [`InputInject`] backend (e.g. Android Accessibility disabled).
+    pub fn clear_input_inject(&self) {
+        if let Ok(mut guard) = self.input_inject.write() {
+            *guard = None;
+        }
+    }
+
+    /// Returns the registered native [`InputInject`], if any.
+    #[must_use]
+    pub fn input_inject(&self) -> Option<Arc<dyn InputInject>> {
+        self.input_inject.read().ok().and_then(|g| g.clone())
     }
 }
 
@@ -203,6 +261,13 @@ pub fn default_permission_snapshot(os_name: &str) -> PermissionStatusSnapshot {
                     state: PermissionState::NotDetermined,
                     required_phase: 2,
                     explanation: "Optional in Phase 1. Choose Allow All in Phase 2 for automatic background screenshot sync.".to_owned(),
+                },
+                PermissionEntry {
+                    target: PermissionTarget::AllFilesStorage,
+                    label: "All Files Access".to_owned(),
+                    state: PermissionState::NotDetermined,
+                    required_phase: 2,
+                    explanation: "Enables full /sdcard browsing in the Phase 2 Unified File Manager (ADR-014 sideload/APK channel; Android/data & Android/obb stay blocked).".to_owned(),
                 },
                 PermissionEntry {
                     target: PermissionTarget::AndroidAccessibility,

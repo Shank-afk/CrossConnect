@@ -202,6 +202,12 @@ class FrbBridgeClient implements CrossConnectClient {
   }
 
   @override
+  Future<String> reconnectPeer(String peerIdHex) async {
+    await _ensureReady();
+    return frb_api.reconnectPeer(peerIdHex: peerIdHex);
+  }
+
+  @override
   Future<int> pingPeer(String peerIdHex) async {
     await _ensureReady();
     return frb_api.pingPeer(peerIdHex: peerIdHex);

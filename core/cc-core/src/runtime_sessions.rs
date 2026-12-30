@@ -85,6 +85,7 @@ impl CoreRuntime {
                 return Err("peer revoked".to_owned());
             }
             let _ = self.store.touch_peer_last_seen(peer_id, now_unix_ms());
+            self.save_last_peer_addr(peer_id, addr, Some(addr.port()));
             self.register_live_conn(conn.clone());
         }
         self.notify_changed();
@@ -149,6 +150,11 @@ impl CoreRuntime {
                                         false
                                     } else {
                                         let _ = rt.store.touch_peer_last_seen(peer_id, now_unix_ms());
+                                        rt.save_last_peer_addr(
+                                            peer_id,
+                                            conn.connection().remote_address(),
+                                            None,
+                                        );
                                         rt.register_live_conn(conn.clone());
                                         true
                                     }
@@ -171,22 +177,9 @@ impl CoreRuntime {
         });
     }
 
-    async fn serve_peer_connection(&self, conn: PeerConnection) {
+    async fn serve_peer_connection(self: &Arc<Self>, conn: PeerConnection) {
         let peer_id = conn.peer_id();
-        loop {
-            match conn.accept_stream().await {
-                Ok((StreamKind::Control, mut send, mut recv)) => {
-                    let _ = conn.handle_control_once(&mut send, &mut recv).await;
-                }
-                Ok((_, mut send, mut recv)) => {
-                    // Phase 2-5 streams are denied honestly until their phases land.
-                    let _ = recv.stop(quinn::VarInt::from_u32(cc_protocol::ERR_PROTOCOL_VIOLATION));
-                    let _ =
-                        send.reset(quinn::VarInt::from_u32(cc_protocol::ERR_PROTOCOL_VIOLATION));
-                }
-                Err(_) => break,
-            }
-        }
+        crate::runtime_dispatch::serve_authenticated_peer(self.clone(), conn.clone()).await;
         self.unregister_live_conn(peer_id, &conn);
         self.notify_changed();
         notify_host_status_changed();
@@ -201,6 +194,7 @@ impl CoreRuntime {
             let mut prune_tick = tokio::time::interval(PRUNE_INTERVAL);
             prune_tick.tick().await;
             let mut session_tick = tokio::time::interval(SESSION_TICK_INTERVAL);
+            let mut watchdog_tick = tokio::time::interval(Duration::from_millis(250));
             loop {
                 tokio::select! {
                     changed = shutdown_rx.changed() => {
@@ -213,6 +207,11 @@ impl CoreRuntime {
                     }
                     _ = session_tick.tick() => {
                         rt.tick_mesh_session();
+                    }
+                    _ = watchdog_tick.tick() => {
+                        if rt.kvm_router.check_watchdog() {
+                            rt.notify_changed();
+                        }
                     }
                 }
             }
@@ -277,6 +276,15 @@ impl CoreRuntime {
         }
     }
 
+    pub(crate) fn get_live_conn_public(&self, peer_id: PeerId) -> Option<NetPeerConn> {
+        self.get_live_conn(peer_id)
+    }
+
+    /// Returns the active Mesh Session ID, opening one immediately if none exists.
+    pub(crate) fn ensure_active_session_id(&self, peer_id: PeerId) -> String {
+        crate::runtime_dispatch::ensure_active_session_id(self, peer_id)
+    }
+
     fn get_live_conn(&self, peer_id: PeerId) -> Option<NetPeerConn> {
         let mut map = self.active_peers.lock().ok()?;
         let entry = map.get_mut(&peer_id)?;
@@ -286,7 +294,7 @@ impl CoreRuntime {
         entry.conns.first().cloned()
     }
 
-    fn on_unique_peer_connected(&self, peer_id: PeerId) {
+    pub(crate) fn on_unique_peer_connected(&self, peer_id: PeerId) {
         let now = u64::try_from(now_unix_ms()).unwrap_or(0);
         let now_i64 = i64::try_from(now).unwrap_or(0);
         let event = {

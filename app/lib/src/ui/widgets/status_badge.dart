@@ -106,11 +106,13 @@ class StatusBadge extends StatelessWidget {
             ExcludeSemantics(child: Icon(icon, size: 16, color: fg)),
             const SizedBox(width: 6),
             Flexible(
-              child: Text(
-                label,
-                style: Theme.of(context).textTheme.labelMedium
-                    ?.copyWith(color: fg, fontWeight: .w600),
-                softWrap: true,
+              child: ExcludeSemantics(
+                child: Text(
+                  label,
+                  style: Theme.of(context).textTheme.labelMedium
+                      ?.copyWith(color: fg, fontWeight: .w600),
+                  softWrap: true,
+                ),
               ),
             ),
           ],

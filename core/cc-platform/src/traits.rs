@@ -1,12 +1,12 @@
 //! OS capability trait contracts (11 ISP traits + `SecretStore` + `PermissionProbe`).
 
 use cc_protocol::hid::{HidKeyEvent, MouseButtonEvent};
-use cc_protocol::permissions::StorageMode;
 
 pub use crate::traits_meta::{
     PermissionEntry, PermissionProbe, PermissionState, PermissionStatusSnapshot, PermissionTarget,
     SecretStore,
 };
+pub use crate::traits_storage::{ChunkReader, ChunkWriter, StorageCopyRequest, StorageProvider};
 
 /// Convenience alias for fallible platform shim operations.
 pub type PlatformResult<T> = Result<T, PlatformError>;
@@ -166,14 +166,6 @@ pub enum StorageMutation {
     },
 }
 
-/// Streaming writer handle for chunked file uploads.
-pub trait ChunkWriter: Send {
-    /// Writes the next chunk of raw bytes.
-    fn write_chunk(&mut self, data: &[u8]) -> PlatformResult<()>;
-    /// Flushes and finalizes the written file.
-    fn finalize(self: Box<Self>) -> PlatformResult<()>;
-}
-
 /// Callback receiving captured local input events.
 pub type InputCallback = Box<dyn Fn(CapturedInput) + Send + Sync>;
 /// Callback receiving encoded H.264 NAL slices (`nal`, `pts_us`, `is_idr`).
@@ -326,34 +318,4 @@ pub trait ClipboardBridge: Send + Sync {
     fn read_now(&self) -> PlatformResult<Option<ClipboardItem>>;
     /// Writes a remote item to the OS clipboard.
     fn write(&self, item: ClipboardItem) -> PlatformResult<()>;
-}
-
-/// 11. Exposes scoped local filesystem browsing and chunked transfer I/O.
-pub trait StorageProvider: Send + Sync {
-    /// Returns default user-accessible roots.
-    fn default_roots(&self) -> PlatformResult<Vec<LocalRoot>>;
-    /// Lists a directory relative to `root`, enforcing `mode`.
-    fn list_dir(
-        &self,
-        root: &LocalRoot,
-        rel: &str,
-        mode: StorageMode,
-    ) -> PlatformResult<Vec<LocalEntry>>;
-    /// Reads a bounded byte range for remote preview streaming.
-    fn read_range(
-        &self,
-        root: &LocalRoot,
-        rel: &str,
-        offset: u64,
-        len: u32,
-    ) -> PlatformResult<Vec<u8>>;
-    /// Opens a chunked writer starting at `offset` for resumable uploads.
-    fn open_writer(
-        &self,
-        root: &LocalRoot,
-        rel: &str,
-        offset: u64,
-    ) -> PlatformResult<Box<dyn ChunkWriter>>;
-    /// Executes a mutating filesystem operation, enforcing `mode`.
-    fn mutate(&self, op: StorageMutation, mode: StorageMode) -> PlatformResult<()>;
 }

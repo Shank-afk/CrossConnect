@@ -1,6 +1,7 @@
 //! Parameterized SQLite trust store and 21-day Mesh Session transfer history.
 
 mod history;
+mod history_ops;
 mod history_rows;
 mod history_sync;
 pub mod migrations;

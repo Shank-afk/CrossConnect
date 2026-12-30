@@ -1,20 +1,25 @@
 //! OS capability traits and platform shim boundary for CrossConnect.
 
 pub mod host;
+pub mod storage_fs;
+mod storage_fs_io;
 pub mod traits;
 mod traits_meta;
+mod traits_storage;
 
 pub use host::{
     FallbackPermissionProbe, HostShimRegistry, InMemorySecretStore, default_permission_snapshot,
 };
+pub use storage_fs::{FsStorageProvider, MAX_RANGE_READ_BYTES, default_download_dir};
 pub use traits::{
-    AudioInput, AudioLoopback, AudioOutput, CapturedInput, ChunkWriter, ClipboardBridge,
-    ClipboardCallback, ClipboardItem, DisplayCapture, DisplaySink, DisplayStreamConfig,
-    GamepadCallback, GamepadInput, GamepadOutput, GamepadStateFrame, InputCallback, InputCapture,
-    InputInject, LocalEntry, LocalRoot, NalCallback, NativeSurfaceHandle, OpusCallback,
-    PcmCallback, PermissionEntry, PermissionProbe, PermissionState, PermissionStatusSnapshot,
-    PermissionTarget, PlatformError, PlatformResult, RumbleCallback, SecretStore, StorageMutation,
-    StorageProvider, StreamHandle,
+    AudioInput, AudioLoopback, AudioOutput, CapturedInput, ChunkReader, ChunkWriter,
+    ClipboardBridge, ClipboardCallback, ClipboardItem, DisplayCapture, DisplaySink,
+    DisplayStreamConfig, GamepadCallback, GamepadInput, GamepadOutput, GamepadStateFrame,
+    InputCallback, InputCapture, InputInject, LocalEntry, LocalRoot, NalCallback,
+    NativeSurfaceHandle, OpusCallback, PcmCallback, PermissionEntry, PermissionProbe,
+    PermissionState, PermissionStatusSnapshot, PermissionTarget, PlatformError, PlatformResult,
+    RumbleCallback, SecretStore, StorageCopyRequest, StorageMutation, StorageProvider,
+    StreamHandle,
 };
 
 /// Returns the compile-time target OS identifier (`macos`, `android`, etc.).

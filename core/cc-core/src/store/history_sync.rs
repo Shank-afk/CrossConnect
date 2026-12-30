@@ -113,8 +113,8 @@ impl Store {
             let incoming = StoredTransferEvent {
                 event_id: rec.event_id.clone(),
                 session_id: rec.session_id.clone(),
-                file_name: rec.file_name.clone(),
-                mime_type: rec.mime_type.clone(),
+                file_name: cc_protocol::paths::sanitize_file_name(&rec.file_name),
+                mime_type: cc_protocol::mime::sanitize_mime_type(&rec.mime_type),
                 size_bytes: i64::try_from(rec.size_bytes).map_err(|_| {
                     StoreError::InvalidInput("size_bytes exceeds i64 range".to_owned())
                 })?,

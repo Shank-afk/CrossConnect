@@ -131,6 +131,11 @@ pub async fn connect_peer_manual_impl(addr: String) -> Result<String, String> {
     Ok(peer_id.to_hex())
 }
 
+/// Reconnects an already-paired peer using its persisted last-known LAN address.
+pub async fn reconnect_peer_impl(peer_id_hex: String) -> Result<String, String> {
+    require_runtime()?.reconnect_peer(&peer_id_hex).await
+}
+
 /// Pings `peer_id_hex` over `CONTROL` and returns measured RTT in ms.
 pub async fn ping_peer_impl(peer_id_hex: String) -> Result<u32, String> {
     require_runtime()?.ping_peer(&peer_id_hex).await

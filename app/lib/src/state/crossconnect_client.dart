@@ -41,6 +41,7 @@ abstract class CrossConnectClient {
     required List<CcSharedRoot> roots,
   });
   Future<String> connectPeerManual(String addr);
+  Future<String> reconnectPeer(String peerIdHex);
   Future<int> pingPeer(String peerIdHex);
   Future<void> revokePeer(String peerIdHex);
   Future<CcPermissionSnapshot> getPermissions();

@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.content.ContextCompat
@@ -46,12 +47,18 @@ class CcPermissions(private val context: Context) {
             }
         }
         val a11y = if (isAccessibilityEnabled()) "granted" else "denied"
+        val allFiles = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (Environment.isExternalStorageManager()) "granted" else "denied"
+        } else {
+            if (isGranted(Manifest.permission.WRITE_EXTERNAL_STORAGE)) "granted" else "denied"
+        }
 
         return listOf(
             "notifications=$notifications",
             "camera=$camera",
             "battery_optimization=$battery",
             "media_images=$mediaImages",
+            "all_files_storage=$allFiles",
             "android_accessibility=$a11y",
         ).joinToString(";")
     }
@@ -78,6 +85,13 @@ class CcPermissions(private val context: Context) {
             "android_accessibility" -> {
                 Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
             }
+            "all_files_storage" -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, pkgUri)
+                } else {
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri)
+                }
+            }
             else -> return false
         }
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -85,18 +99,24 @@ class CcPermissions(private val context: Context) {
             context.startActivity(intent)
             true
         } catch (_: Exception) {
-            if (targetId == "battery_optimization") {
-                try {
+            when (targetId) {
+                "battery_optimization" -> runCatching {
                     context.startActivity(
                         Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                     )
-                    true
-                } catch (_: Exception) {
+                }.isSuccess
+                "all_files_storage" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    runCatching {
+                        context.startActivity(
+                            Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
+                    }.isSuccess
+                } else {
                     false
                 }
-            } else {
-                false
+                else -> false
             }
         }
     }

@@ -119,10 +119,12 @@ enum CcBridge {
         }
       }
     }
+    CcBridgePhase2.register()
   }
 
   static func shutdown() {
     guard didBootstrap else { return }
+    CcBridgePhase2.shutdown()
     cc_core_shutdown()
   }
 }

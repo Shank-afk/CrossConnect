@@ -20,6 +20,19 @@
     <!-- Install-time API 34+ foreground screenshot callback (no image URI/pixels) -->
     <uses-permission android:name="android.permission.DETECT_SCREEN_CAPTURE" />
 
+    <!-- Phase 2 sideload/APK storage & screenshot sync (ADR-014) -->
+    <uses-permission
+        android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29" />
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
+
     <uses-feature
         android:name="android.hardware.camera"
         android:required="false" />
@@ -37,6 +50,43 @@
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
+
+        <!-- Phase 2 App-only KVM injection service (ADR-003) -->
+        <service
+            android:name=".crossconnect.CrossConnectAccessibilityService"
+            android:exported="true"
+            android:label="CrossConnect KVM Control"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+        </service>
+
+        <!-- Phase 2 Quick Settings tile ("Send Clipboard") -->
+        <service
+            android:name=".crossconnect.CrossConnectTileService"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:label="Send Clipboard"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <!-- Local cache FileProvider for incoming remote PNG/JPEG clipboard items -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
 
         <!-- Defensive removal of transitive Google datatransport telemetry components (AUDIT-M01-032) -->
         <service
@@ -74,6 +124,17 @@
                     android:scheme="cc"
                     android:host="pair"
                     android:pathPrefix="/v1" />
+            </intent-filter>
+            <!-- Android Share sheet upload target (Phase 2) -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
             </intent-filter>
         </activity>
         <!-- Don't delete the meta-data below.

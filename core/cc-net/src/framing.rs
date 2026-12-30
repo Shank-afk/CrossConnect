@@ -11,17 +11,14 @@ use quinn::{RecvStream, SendStream, VarInt};
 use crate::error::NetError;
 
 /// Writes the 1-byte `StreamKind` prefix at the start of a QUIC stream.
-pub(crate) async fn write_stream_header(
-    send: &mut SendStream,
-    kind: StreamKind,
-) -> Result<(), NetError> {
+pub async fn write_stream_header(send: &mut SendStream, kind: StreamKind) -> Result<(), NetError> {
     send.write_all(&[kind.as_u8()])
         .await
         .map_err(|err| NetError::Transport(format!("stream header write failed: {err}")))
 }
 
 /// Reads and validates the 1-byte `StreamKind` prefix, resetting on unknown bytes.
-pub(crate) async fn read_stream_kind(recv: &mut RecvStream) -> Result<StreamKind, NetError> {
+pub async fn read_stream_kind(recv: &mut RecvStream) -> Result<StreamKind, NetError> {
     let mut byte = [0u8; 1];
     recv.read_exact(&mut byte)
         .await
@@ -36,7 +33,7 @@ pub(crate) async fn read_stream_kind(recv: &mut RecvStream) -> Result<StreamKind
 }
 
 /// Encodes and writes one length-prefixed Protobuf frame for `kind`.
-pub(crate) async fn write_proto_frame<M: Message>(
+pub async fn write_proto_frame<M: Message>(
     send: &mut SendStream,
     kind: StreamKind,
     msg: &M,
@@ -50,7 +47,7 @@ pub(crate) async fn write_proto_frame<M: Message>(
 
 /// Reads and decodes one length-prefixed Protobuf frame, validating `FrameLen`
 /// before allocating any payload buffer.
-pub(crate) async fn read_proto_frame<M: Message + Default>(
+pub async fn read_proto_frame<M: Message + Default>(
     recv: &mut RecvStream,
     kind: StreamKind,
 ) -> Result<M, NetError> {
@@ -77,7 +74,7 @@ pub(crate) async fn read_proto_frame<M: Message + Default>(
 }
 
 /// Runs a framing future under a strict timeout.
-pub(crate) async fn with_timeout<T>(
+pub async fn with_timeout<T>(
     dur: Duration,
     fut: impl std::future::Future<Output = Result<T, NetError>>,
 ) -> Result<T, NetError> {
