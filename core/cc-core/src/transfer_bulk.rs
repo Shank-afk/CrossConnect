@@ -347,15 +347,16 @@ pub(crate) async fn stream_reader_over_bulk(
         let rate = ((sent - start_offset) as f64 / elapsed) as u64;
         if last_log.elapsed() >= std::time::Duration::from_secs(3) {
             let s = conn.connection().stats().path;
-            let mbps = (rate as f64) / 1_000_000.0;
             debug!(
                 subsystem = "storage",
                 event = "bulk_send_stats",
-                message = %format!(
-                    "mbps={mbps:.2} rtt={}ms cwnd={} lost={} cong={} mtu={} pkts={}",
-                    s.rtt.as_millis(), s.cwnd, s.lost_packets, s.congestion_events,
-                    s.current_mtu, s.sent_packets
-                ),
+                bytes_per_sec = rate,
+                rtt_ms = u64::try_from(s.rtt.as_millis()).unwrap_or(u64::MAX),
+                cwnd = s.cwnd,
+                lost_packets = s.lost_packets,
+                congestion_events = s.congestion_events,
+                mtu = u64::from(s.current_mtu),
+                sent_packets = s.sent_packets,
                 "FILE_BULK send stats"
             );
             last_log = Instant::now();
