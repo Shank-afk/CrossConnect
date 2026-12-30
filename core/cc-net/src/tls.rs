@@ -207,6 +207,11 @@ pub fn app_transport_config() -> Result<TransportConfig, NetError> {
     cfg.max_idle_timeout(Some(idle));
     cfg.max_concurrent_bidi_streams(VarInt::from_u32(APP_MAX_BIDI_STREAMS));
     cfg.max_concurrent_uni_streams(VarInt::from_u32(APP_MAX_UNI_STREAMS));
+    // Larger stream flow-control window avoids stalls on high-jitter 5 GHz Wi-Fi
+    // while `FILE_BULK` priority (-10) keeps KVM/control streams responsive.
+    // Leave connection `receive_window` (`VarInt::MAX`) and `send_window` (10 MB)
+    // at quinn's higher defaults.
+    cfg.stream_receive_window(VarInt::from_u32(8 * 1024 * 1024));
     cfg.datagram_receive_buffer_size(Some(APP_DATAGRAM_BUFFER_BYTES));
     cfg.datagram_send_buffer_size(APP_DATAGRAM_BUFFER_BYTES);
     Ok(cfg)

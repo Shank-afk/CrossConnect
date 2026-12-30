@@ -9,6 +9,7 @@ use std::sync::{Arc, RwLock};
 use cc_protocol::identity::PeerId;
 use cc_protocol::{DEFAULT_QUIC_PORT, ERR_PEER_REVOKED, QUIC_PAIR_SNI};
 use quinn::{Endpoint, EndpointConfig, VarInt, default_runtime};
+use socket2::SockRef;
 use tracing::{info, warn};
 
 use crate::error::NetError;
@@ -81,6 +82,25 @@ pub struct AppTransport {
     active: Arc<RwLock<HashMap<PeerId, Vec<quinn::Connection>>>>,
 }
 
+/// Request 4 MiB UDP socket buffers so mobile kernels (e.g. Android 229 KB default)
+/// do not drop QUIC bursts during multi-GB transfers.
+const APP_UDP_BUFFER_BYTES: usize = 4 * 1024 * 1024;
+
+fn tune_app_udp_buffers(socket: &UdpSocket) {
+    let sock_ref = SockRef::from(socket);
+    let _ = sock_ref.set_recv_buffer_size(APP_UDP_BUFFER_BYTES);
+    let _ = sock_ref.set_send_buffer_size(APP_UDP_BUFFER_BYTES);
+    let rcv = sock_ref.recv_buffer_size().unwrap_or(0);
+    let snd = sock_ref.send_buffer_size().unwrap_or(0);
+    info!(
+        subsystem = "quic",
+        event = "udp_buffers_tuned",
+        recv_bytes = rcv,
+        send_bytes = snd,
+        "configured app UDP socket buffers"
+    );
+}
+
 impl AppTransport {
     /// Binds the authenticated `crossconnect/1` endpoint (with busy-port fallback to `0`).
     pub fn bind(
@@ -90,6 +110,7 @@ impl AppTransport {
         pins: TlsPinCache,
     ) -> Result<Self, NetError> {
         let socket = bind_udp_with_fallback(bind_ip, preferred_port)?;
+        tune_app_udp_buffers(&socket);
         let server_cfg = build_app_server_config(&identity, pins.clone())?;
         let client_cfg = build_app_client_config(&identity, pins.clone())?;
         let runtime = default_runtime()

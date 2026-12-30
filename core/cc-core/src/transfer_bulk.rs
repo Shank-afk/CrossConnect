@@ -11,7 +11,7 @@ use cc_protocol::identity::PeerId;
 use cc_protocol::permissions::StorageOp;
 use cc_protocol::wire::{StreamKind, proto};
 use quinn::{RecvStream, VarInt};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use crate::authz::authorize_storage_op;
 use crate::history_sync_service::broadcast_history_delta_to_own_peers;
@@ -19,7 +19,8 @@ use crate::runtime::CoreRuntime;
 use crate::store::now_unix_ms;
 use crate::transfer_mgr::ActiveTransferState;
 
-const BULK_BUF_BYTES: usize = 64 * 1024;
+const BULK_BUF_BYTES: usize = 512 * 1024;
+const BULK_READ_STEP: usize = 64 * 1024;
 
 /// Serves an incoming `StreamKind::FileBulk` uni stream backed by a prior reservation.
 pub(crate) async fn handle_incoming_file_bulk(
@@ -107,7 +108,8 @@ pub(crate) async fn handle_incoming_file_bulk(
 
     let mut remaining = expected_tail;
     let mut received = start_off;
-    let mut buf = vec![0u8; BULK_BUF_BYTES];
+    let mut batch = Vec::with_capacity(BULK_BUF_BYTES);
+    let mut step_buf = vec![0u8; BULK_READ_STEP];
     let started = Instant::now();
     let mut aborted = false;
 
@@ -116,36 +118,53 @@ pub(crate) async fn handle_incoming_file_bulk(
             aborted = true;
             break;
         }
-        let want = usize::try_from(remaining.min(buf.len() as u64)).unwrap_or(buf.len());
-        match recv.read(&mut buf[..want]).await {
-            Ok(Some(n)) if n > 0 => {
-                let chunk = buf[..n].to_vec();
-                let write_res = tokio::task::spawn_blocking(move || {
-                    writer.write_chunk(&chunk)?;
-                    Ok::<_, cc_platform::PlatformError>(writer)
-                })
-                .await;
-                match write_res {
-                    Ok(Ok(w)) => writer = w,
-                    _ => {
-                        finish_failed(&rt, &res.event_id, received, "disk write error");
-                        return;
-                    }
-                }
-                remaining -= n as u64;
-                received += n as u64;
-                let elapsed = started.elapsed().as_secs_f64().max(0.05);
-                let rate = ((received - start_off) as f64 / elapsed) as u64;
-                if rt
-                    .transfer_mgr
-                    .update_progress(&res.event_id, received, rate)
-                {
-                    rt.notify_changed();
-                }
-            }
-            _ => {
+        // Coalesce multiple QUIC reads into one 512 KiB disk write so mobile threads
+        // keep draining the UDP socket without blocking every 64 KiB.
+        batch.clear();
+        while remaining > 0 && batch.len() < BULK_BUF_BYTES {
+            if cancel_flag.load(Ordering::Acquire) {
                 aborted = true;
                 break;
+            }
+            let space = (BULK_BUF_BYTES - batch.len()).min(step_buf.len());
+            let want = usize::try_from(remaining.min(space as u64)).unwrap_or(space);
+            match recv.read(&mut step_buf[..want]).await {
+                Ok(Some(n)) if n > 0 => {
+                    batch.extend_from_slice(&step_buf[..n]);
+                    remaining -= n as u64;
+                }
+                _ => {
+                    aborted = true;
+                    break;
+                }
+            }
+        }
+        if !batch.is_empty() {
+            let chunk_len = batch.len() as u64;
+            let to_write = batch;
+            let write_res = tokio::task::spawn_blocking(move || {
+                writer.write_chunk(&to_write)?;
+                Ok::<_, cc_platform::PlatformError>((writer, to_write))
+            })
+            .await;
+            match write_res {
+                Ok(Ok((w, reused))) => {
+                    writer = w;
+                    batch = reused;
+                }
+                _ => {
+                    finish_failed(&rt, &res.event_id, received, "disk write error");
+                    return;
+                }
+            }
+            received += chunk_len;
+            let elapsed = started.elapsed().as_secs_f64().max(0.05);
+            let rate = ((received - start_off) as f64 / elapsed) as u64;
+            if rt
+                .transfer_mgr
+                .update_progress(&res.event_id, received, rate)
+            {
+                rt.notify_changed();
             }
         }
     }
@@ -293,7 +312,9 @@ pub(crate) async fn stream_reader_over_bulk(
         .await
         .map_err(|e| format!("write FileStreamHeader failed: {e}"))?;
     let mut sent = start_offset;
+    let mut read_buf = vec![0u8; BULK_BUF_BYTES];
     let started = Instant::now();
+    let mut last_log = started;
     while sent < total_bytes {
         if let Some((_, ref cancel)) = progress
             && cancel.load(Ordering::Acquire)
@@ -301,31 +322,48 @@ pub(crate) async fn stream_reader_over_bulk(
             let _ = send.reset(VarInt::from_u32(0));
             return Ok(sent);
         }
+        read_buf.resize(BULK_BUF_BYTES, 0);
+        let buf_in = read_buf;
         let chunk_res = tokio::task::spawn_blocking(move || {
-            let mut buf = vec![0u8; BULK_BUF_BYTES];
+            let mut buf = buf_in;
             let n = reader.read_chunk(&mut buf)?;
-            buf.truncate(n);
-            Ok::<_, cc_platform::PlatformError>((reader, buf))
+            Ok::<_, cc_platform::PlatformError>((reader, buf, n))
         })
         .await;
-        let (next_reader, data) = match chunk_res {
+        let (next_reader, data, n) = match chunk_res {
             Ok(Ok(v)) => v,
             _ => return Err("local file read failed".to_owned()),
         };
         reader = next_reader;
-        if data.is_empty() {
+        if n == 0 {
             break;
         }
-        send.write_all(&data)
+        send.write_all(&data[..n])
             .await
             .map_err(|e| format!("bulk write failed: {e}"))?;
-        sent += data.len() as u64;
-        if let Some((rt, _)) = progress {
-            let elapsed = started.elapsed().as_secs_f64().max(0.05);
-            let rate = ((sent - start_offset) as f64 / elapsed) as u64;
-            if rt.transfer_mgr.update_progress(&event_id, sent, rate) {
-                rt.notify_changed();
-            }
+        read_buf = data;
+        sent += n as u64;
+        let elapsed = started.elapsed().as_secs_f64().max(0.05);
+        let rate = ((sent - start_offset) as f64 / elapsed) as u64;
+        if last_log.elapsed() >= std::time::Duration::from_secs(3) {
+            let s = conn.connection().stats().path;
+            let mbps = (rate as f64) / 1_000_000.0;
+            debug!(
+                subsystem = "storage",
+                event = "bulk_send_stats",
+                message = %format!(
+                    "mbps={mbps:.2} rtt={}ms cwnd={} lost={} cong={} mtu={} pkts={}",
+                    s.rtt.as_millis(), s.cwnd, s.lost_packets, s.congestion_events,
+                    s.current_mtu, s.sent_packets
+                ),
+                "FILE_BULK send stats"
+            );
+            last_log = Instant::now();
+        }
+        if let Some((rt, _)) = progress
+            && rt.transfer_mgr.update_progress(&event_id, sent, rate)
+        {
+            rt.notify_changed();
         }
     }
     let _ = send.finish();

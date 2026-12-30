@@ -47,6 +47,9 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      - name: Install protobuf compiler (protoc)
+        if: steps.check.outputs.exists == 'true'
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
       - name: Check formatting
         if: steps.check.outputs.exists == 'true'
         working-directory: core
