@@ -119,16 +119,31 @@ pub(crate) async fn serve_authenticated_peer(rt: Arc<CoreRuntime>, conn: PeerCon
 
     uni_task.abort();
     dg_task.abort();
+    // Never pause transfers or drop KVM if a newer live connection already replaced this socket.
+    if rt.has_other_live_conn(peer_id, conn.connection().stable_id()) {
+        return;
+    }
     // Safety guarantees: pause in-flight transfers & release stuck KVM keys immediately.
     let paused_ids = rt.transfer_mgr.pause_all_for_peer(&peer_id.to_hex());
     let now = crate::store::now_unix_ms();
     for event_id in paused_ids {
         if let Some(st) = rt.transfer_mgr.get_active(&event_id) {
+            let part_path = rt
+                .transfer_mgr
+                .get_reservation_for_peer(&event_id, peer_id)
+                .map(|r| r.part_path.to_string_lossy().into_owned())
+                .or_else(|| {
+                    rt.store
+                        .get_transfer_event(&event_id)
+                        .ok()
+                        .flatten()
+                        .and_then(|ev| ev.temp_part_path)
+                });
             let _ = rt.store.update_transfer_progress(
                 &event_id,
                 cc_protocol::wire::proto::TransferStatus::Paused,
                 i64::try_from(st.bytes_transferred).unwrap_or(0),
-                None,
+                part_path.as_deref(),
                 None,
                 now,
             );

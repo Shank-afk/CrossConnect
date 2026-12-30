@@ -48,6 +48,7 @@ class DevicesScreen extends StatefulWidget {
 class _DevicesScreenState extends State<DevicesScreen> {
   Timer? _apIsolationTimer;
   bool _showApIsolationHint = false;
+  String? _failedReconnectPeerHex;
 
   @override
   void initState() {
@@ -57,6 +58,23 @@ class _DevicesScreenState extends State<DevicesScreen> {
         setState(() => _showApIsolationHint = true);
       }
     });
+  }
+
+  @override
+  void didUpdateWidget(covariant DevicesScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final hex = _failedReconnectPeerHex;
+    if (hex != null &&
+        widget.snapshot.paired.any(
+          (p) => p.peerIdHex == hex && p.state == .online,
+        )) {
+      _failedReconnectPeerHex = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).hideCurrentSnackBar();
+        }
+      });
+    }
   }
 
   @override
@@ -89,10 +107,12 @@ class _DevicesScreenState extends State<DevicesScreen> {
   }
 
   Future<void> _reconnect(CcPeerSummary peer) async {
+    _failedReconnectPeerHex = null;
     try {
       await widget.onReconnect(peer);
     } catch (err) {
       if (mounted) {
+        _failedReconnectPeerHex = peer.peerIdHex;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('Reconnect failed: $err'),

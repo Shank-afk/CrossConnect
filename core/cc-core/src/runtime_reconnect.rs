@@ -15,7 +15,10 @@ use crate::runtime::CoreRuntime;
 use crate::runtime_addr::parse_manual_socket_addr;
 
 const KEY_PREFIX: &str = "peer_last_addr:";
-const RECONNECT_DELAYS_MS: [u64; 3] = [300, 3_000, 10_000];
+const STARTUP_DELAYS_MS: [u64; 3] = [300, 3_000, 10_000];
+const PERIODIC_RECONNECT_MS: u64 = 8_000;
+const RECONNECT_DIAL_TIMEOUT: Duration = Duration::from_secs(6);
+const RECONNECT_DEBOUNCE: Duration = Duration::from_secs(3);
 
 fn setting_key(peer_id: PeerId) -> String {
     format!("{KEY_PREFIX}{}", peer_id.to_hex())
@@ -80,18 +83,21 @@ impl CoreRuntime {
             .load_last_peer_addr(peer_id)
             .ok_or_else(|| "No saved address yet — use Add by IP once to connect.".to_owned())?;
         let sock = parse_manual_socket_addr(&saved)?;
-        let connected = self.connect_peer(sock).await?;
+        let connected = tokio::time::timeout(RECONNECT_DIAL_TIMEOUT, self.connect_peer(sock))
+            .await
+            .map_err(|_| "Peer unreachable yet — retrying automatically.".to_owned())??;
         Ok(connected.to_hex())
     }
 
-    /// Attempts background auto-reconnect to offline paired peers using saved addresses.
+    /// Continuously reconnects offline paired peers using saved addresses (startup burst
+    /// followed by gentle `8 s` checks while any pinned peer is offline; zero traffic when online).
     pub(crate) fn spawn_auto_reconnect_loop(
         self: &Arc<Self>,
         mut shutdown_rx: watch::Receiver<bool>,
     ) {
         let rt = self.clone();
         self.tokio_handle.spawn(async move {
-            for delay_ms in RECONNECT_DELAYS_MS {
+            for delay_ms in STARTUP_DELAYS_MS {
                 tokio::select! {
                     changed = shutdown_rx.changed() => {
                         if changed.is_err() || *shutdown_rx.borrow() {
@@ -100,10 +106,18 @@ impl CoreRuntime {
                     }
                     () = tokio::time::sleep(Duration::from_millis(delay_ms)) => {}
                 }
-                let remaining = rt.attempt_saved_reconnects().await;
-                if remaining == 0 {
-                    return;
+                let _ = rt.attempt_saved_reconnects().await;
+            }
+            loop {
+                tokio::select! {
+                    changed = shutdown_rx.changed() => {
+                        if changed.is_err() || *shutdown_rx.borrow() {
+                            return;
+                        }
+                    }
+                    () = tokio::time::sleep(Duration::from_millis(PERIODIC_RECONNECT_MS)) => {}
                 }
+                let _ = rt.attempt_saved_reconnects().await;
             }
         });
     }
@@ -134,9 +148,29 @@ impl CoreRuntime {
             let Ok(sock) = parse_manual_socket_addr(&saved) else {
                 continue;
             };
+            let should_dial = self
+                .last_reconnect_attempt
+                .lock()
+                .ok()
+                .is_some_and(|mut m| {
+                    let now = std::time::Instant::now();
+                    let too_soon = m
+                        .get(&peer.peer_id)
+                        .is_some_and(|prev| now.duration_since(*prev) < RECONNECT_DEBOUNCE);
+                    if too_soon {
+                        false
+                    } else {
+                        m.insert(peer.peer_id, now);
+                        true
+                    }
+                });
+            if !should_dial {
+                offline_with_addr += 1;
+                continue;
+            }
             offline_with_addr += 1;
-            match self.connect_peer(sock).await {
-                Ok(_) => {
+            match tokio::time::timeout(RECONNECT_DIAL_TIMEOUT, self.connect_peer(sock)).await {
+                Ok(Ok(_)) => {
                     info!(
                         subsystem = "quic",
                         event = "auto_reconnect_succeeded",
@@ -145,12 +179,20 @@ impl CoreRuntime {
                     );
                     offline_with_addr = offline_with_addr.saturating_sub(1);
                 }
-                Err(err) => {
+                Ok(Err(err)) => {
                     warn!(
                         subsystem = "quic",
                         event = "auto_reconnect_failed",
                         peer_id = %peer.peer_id.short_hex(),
                         "saved-address reconnect attempt failed: {err}"
+                    );
+                }
+                Err(_) => {
+                    warn!(
+                        subsystem = "quic",
+                        event = "auto_reconnect_timeout",
+                        peer_id = %peer.peer_id.short_hex(),
+                        "saved-address reconnect attempt timed out"
                     );
                 }
             }

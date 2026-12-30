@@ -5,11 +5,14 @@ use std::time::Duration;
 use crate::error::NetError;
 use crate::identity::csprng_bytes;
 
-/// QUIC keepalive interval on authenticated `crossconnect/1` sessions (5 seconds).
-pub const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(5);
+/// QUIC keepalive interval on authenticated `crossconnect/1` sessions (3 seconds).
+pub const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(3);
 
-/// QUIC idle timeout on authenticated `crossconnect/1` sessions (15 seconds).
-pub const IDLE_TIMEOUT: Duration = Duration::from_secs(15);
+/// QUIC idle timeout on authenticated `crossconnect/1` sessions (9 seconds).
+///
+/// Tightened from 15 s so Wi-Fi toggles clear half-open connections quickly
+/// while brief wireless jitter stays connected across multiple keepalives.
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(9);
 
 /// QUIC idle timeout on pairing `crossconnect-pair/1` sessions (10 seconds).
 pub const PAIRING_IDLE_TIMEOUT: Duration = Duration::from_secs(10);

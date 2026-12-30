@@ -24,6 +24,12 @@ pub(crate) struct LivePeerState {
     pub(crate) rtt_ms: Option<u32>,
 }
 
+fn has_open_conn(st: &LivePeerState) -> bool {
+    st.conns
+        .iter()
+        .any(|c| c.connection().close_reason().is_none())
+}
+
 impl CoreRuntime {
     /// Returns the concise status line displayed in the Android Foreground Service notification.
     #[must_use]
@@ -31,22 +37,11 @@ impl CoreRuntime {
         let Ok(map) = self.active_peers.lock() else {
             return "Ready".to_owned();
         };
-        let online_count = map
-            .values()
-            .filter(|s| {
-                s.conns
-                    .iter()
-                    .any(|c| c.connection().close_reason().is_none())
-            })
-            .count();
+        let online_count = map.values().filter(|s| has_open_conn(s)).count();
         if online_count == 0 {
             return "Ready · Listening on LAN".to_owned();
         }
-        if let Some((pid, st)) = map.iter().find(|(_, s)| {
-            s.conns
-                .iter()
-                .any(|c| c.connection().close_reason().is_none())
-        }) {
+        if let Some((pid, st)) = map.iter().find(|(_, s)| has_open_conn(s)) {
             let name = self
                 .store
                 .get_peer(*pid)
@@ -280,6 +275,23 @@ impl CoreRuntime {
         self.get_live_conn(peer_id)
     }
 
+    /// Returns `true` if `peer_id` still has another open connection besides `excluded_stable_id`.
+    pub(crate) fn has_other_live_conn(&self, peer_id: PeerId, excluded_stable_id: usize) -> bool {
+        let Ok(mut map) = self.active_peers.lock() else {
+            return false;
+        };
+        let Some(entry) = map.get_mut(&peer_id) else {
+            return false;
+        };
+        entry
+            .conns
+            .retain(|c| c.connection().close_reason().is_none());
+        entry
+            .conns
+            .iter()
+            .any(|c| c.connection().stable_id() != excluded_stable_id)
+    }
+
     /// Returns the active Mesh Session ID, opening one immediately if none exists.
     pub(crate) fn ensure_active_session_id(&self, peer_id: PeerId) -> String {
         crate::runtime_dispatch::ensure_active_session_id(self, peer_id)
@@ -291,7 +303,9 @@ impl CoreRuntime {
         entry
             .conns
             .retain(|c| c.connection().close_reason().is_none());
-        entry.conns.first().cloned()
+        // Always prefer the newest connection so a stale half-open socket after a
+        // Wi-Fi toggle never shadows a freshly reconnected session.
+        entry.conns.last().cloned()
     }
 
     pub(crate) fn on_unique_peer_connected(&self, peer_id: PeerId) {
@@ -308,15 +322,7 @@ impl CoreRuntime {
                 session_id,
                 started_at_ms,
             } => {
-                let _ = self.store.upsert_mesh_session(&StoredMeshSession {
-                    session_id,
-                    started_at_ms: i64::try_from(started_at_ms).unwrap_or(0),
-                    ended_at_ms: None,
-                    last_peer_left_at_ms: None,
-                    origin_peer_id: self.peer_id(),
-                    participants: vec![self.peer_id(), peer_id],
-                    updated_at_ms: now_i64,
-                });
+                self.save_open_mesh_session(session_id, peer_id, started_at_ms, now_i64);
             }
             MeshSessionEvent::Rotated {
                 closed,
@@ -328,30 +334,32 @@ impl CoreRuntime {
                     i64::try_from(closed.ended_at_ms).unwrap_or(0),
                     now_i64,
                 );
-                let _ = self.store.upsert_mesh_session(&StoredMeshSession {
-                    session_id: opened_session_id,
-                    started_at_ms: i64::try_from(started_at_ms).unwrap_or(0),
-                    ended_at_ms: None,
-                    last_peer_left_at_ms: None,
-                    origin_peer_id: self.peer_id(),
-                    participants: vec![self.peer_id(), peer_id],
-                    updated_at_ms: now_i64,
-                });
+                self.save_open_mesh_session(opened_session_id, peer_id, started_at_ms, now_i64);
             }
             MeshSessionEvent::Rejoined { session_id }
             | MeshSessionEvent::PeerAdded { session_id, .. } => {
-                let _ = self.store.upsert_mesh_session(&StoredMeshSession {
-                    session_id,
-                    started_at_ms: now_i64,
-                    ended_at_ms: None,
-                    last_peer_left_at_ms: None,
-                    origin_peer_id: self.peer_id(),
-                    participants: vec![self.peer_id(), peer_id],
-                    updated_at_ms: now_i64,
-                });
+                self.save_open_mesh_session(session_id, peer_id, now, now_i64);
             }
             _ => {}
         }
+    }
+
+    fn save_open_mesh_session(
+        &self,
+        session_id: String,
+        peer_id: PeerId,
+        started_at_ms: u64,
+        updated_at_ms: i64,
+    ) {
+        let _ = self.store.upsert_mesh_session(&StoredMeshSession {
+            session_id,
+            started_at_ms: i64::try_from(started_at_ms).unwrap_or(0),
+            ended_at_ms: None,
+            last_peer_left_at_ms: None,
+            origin_peer_id: self.peer_id(),
+            participants: vec![self.peer_id(), peer_id],
+            updated_at_ms,
+        });
     }
 
     fn on_unique_peer_disconnected(&self) {
