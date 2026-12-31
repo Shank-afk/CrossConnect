@@ -184,6 +184,7 @@ message Ping {
 message Pong {
   uint64 seq = 1;
   uint64 echoed_sent_at_us = 2;
+  uint64 responder_time_us = 3; // Monotonic/UTC micros for NTP-style 4-ts clock sync
 }
 
 message RevokeNotice {
@@ -206,10 +207,15 @@ message AudioRouteEvent {
     ACTION_FOCUS_CHANGED = 1;
     ACTION_PIN_SOURCE = 2;
     ACTION_UNPIN_SOURCE = 3;
+    ACTION_SYNC_CONFIG = 4; // Multi-device target fan-out & shared playout delay
   }
   Action action = 1;
   bytes active_source_peer_id = 2;
   bool pinned = 3;
+  uint32 sync_delay_ms = 4;                  // Shared capture->playout budget (e.g. 100 ms)
+  repeated bytes active_target_peer_ids = 5; // Selected remote sink peers
+  bool local_output_enabled = 6;             // Source plays delayed copy locally
+  int32 peer_trim_ms = 7;                    // Per-receiver fine-tune trim (-100..+150 ms)
 }
 
 // ---------- KVM Reliable (StreamKind::KVM_RELIABLE) ----------

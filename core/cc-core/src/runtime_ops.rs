@@ -132,6 +132,11 @@ impl CoreRuntime {
             let _ = self.store.delete_peer(peer_id).map_err(|e| e.to_string())?;
             self.clear_last_peer_addr(peer_id);
             self.remove_all_live_conns(peer_id);
+            self.gamepad_router.set_peer_authorized(peer_id, false);
+            if self.audio_router.on_peer_disconnected(peer_id) {
+                crate::audio_ctrl::stop_loopback_if_present();
+            }
+            self.gamepad_router.on_peer_disconnected(peer_id);
         }
         self.notify_changed();
         notify_host_status_changed();

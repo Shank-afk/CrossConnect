@@ -17,6 +17,9 @@ mod android_jni;
 #[cfg(target_os = "android")]
 #[path = "ffi_bridge_android_p2.rs"]
 mod android_jni_p2;
+#[cfg(target_os = "android")]
+#[path = "ffi_bridge_android_p3.rs"]
+mod android_jni_p3;
 
 /// C-ABI callback loading a 32-byte identity seed into `out_seed`.
 /// Return codes: `0` = found, `1` = not present, `< 0` = error.

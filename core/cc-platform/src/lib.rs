@@ -14,12 +14,12 @@ pub use storage_fs::{FsStorageProvider, MAX_RANGE_READ_BYTES, default_download_d
 pub use traits::{
     AudioInput, AudioLoopback, AudioOutput, CapturedInput, ChunkReader, ChunkWriter,
     ClipboardBridge, ClipboardCallback, ClipboardItem, DisplayCapture, DisplaySink,
-    DisplayStreamConfig, GamepadCallback, GamepadInput, GamepadOutput, GamepadStateFrame,
-    InputCallback, InputCapture, InputInject, LocalEntry, LocalRoot, NalCallback,
-    NativeSurfaceHandle, OpusCallback, PcmCallback, PermissionEntry, PermissionProbe,
-    PermissionState, PermissionStatusSnapshot, PermissionTarget, PlatformError, PlatformResult,
-    RumbleCallback, SecretStore, StorageCopyRequest, StorageMutation, StorageProvider,
-    StreamHandle,
+    DisplayStreamConfig, GamepadCallback, GamepadInput, GamepadOutput, GamepadOutputStatus,
+    GamepadStateFrame, InputCallback, InputCapture, InputInject, LocalEntry, LocalRoot, MediaKey,
+    MediaKeySink, NalCallback, NativeSurfaceHandle, OpusCallback, PcmCallback, PermissionEntry,
+    PermissionProbe, PermissionState, PermissionStatusSnapshot, PermissionTarget, PlatformError,
+    PlatformResult, RumbleCallback, SecretStore, StorageCopyRequest, StorageMutation,
+    StorageProvider, StreamHandle,
 };
 
 /// Returns the compile-time target OS identifier (`macos`, `android`, etc.).

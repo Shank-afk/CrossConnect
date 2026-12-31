@@ -160,3 +160,43 @@ const fn hex_nibble(b: u8) -> Option<u8> {
         _ => None,
     }
 }
+
+/// Reconciles stale open mesh sessions and runs 21-day retention pruning on startup.
+pub(crate) fn reconcile_and_prune_on_start(
+    store: &Store,
+    startup_now: i64,
+) -> cc_protocol::state::MeshSessionTracker {
+    use cc_protocol::state::MeshSessionTracker;
+    let tracker = match store.reconcile_open_mesh_sessions(startup_now) {
+        Ok(Some(resumed)) => {
+            let started_ms = u64::try_from(resumed.started_at_ms).unwrap_or(0);
+            let left_ms = u64::try_from(
+                resumed
+                    .last_peer_left_at_ms
+                    .unwrap_or(resumed.updated_at_ms),
+            )
+            .unwrap_or(0);
+            MeshSessionTracker::restore_open_grace(resumed.session_id, started_ms, left_ms)
+        }
+        Ok(None) => MeshSessionTracker::new(),
+        Err(_) => {
+            warn!(
+                subsystem = "history",
+                event = "reconcile_sessions_failed",
+                "failed to reconcile open mesh sessions at startup"
+            );
+            MeshSessionTracker::new()
+        }
+    };
+    if let Ok(report) = store.prune_expired(startup_now) {
+        tracing::info!(
+            subsystem = "history",
+            event = "startup_prune",
+            pruned_events = report.pruned_events as u64,
+            pruned_sessions = report.pruned_sessions as u64,
+            pruned_tombstones = report.pruned_tombstones as u64,
+            "pruned expired history records"
+        );
+    }
+    tracker
+}

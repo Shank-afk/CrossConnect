@@ -55,6 +55,14 @@ impl CoreRuntime {
         };
         self.kvm_router
             .set_remap_if_controlling(peer_id, stored.permissions.remap_cmd_ctrl);
+        self.gamepad_router
+            .set_peer_authorized(peer_id, stored.permissions.allow_audio_gamepad);
+        if !stored.permissions.allow_audio_gamepad {
+            if self.audio_router.on_peer_disconnected(peer_id) {
+                crate::audio_ctrl::stop_loopback_if_present();
+            }
+            self.gamepad_router.on_peer_disconnected(peer_id);
+        }
         self.notify_changed();
         Ok(self.peer_to_dto(stored))
     }
@@ -172,11 +180,11 @@ impl CoreRuntime {
                 can_sink_mirror: false,
                 can_source_extend: false,
                 can_sink_extend: false,
-                can_loopback_audio: false,
-                can_output_tws_audio: false,
+                can_loopback_audio: HostShimRegistry::global().audio_loopback().is_some(),
+                can_output_tws_audio: HostShimRegistry::global().audio_output().is_some(),
                 can_output_mic: false,
-                can_source_gamepad: false,
-                can_inject_gamepad: false,
+                can_source_gamepad: HostShimRegistry::global().gamepad_input().is_some(),
+                can_inject_gamepad: HostShimRegistry::global().gamepad_output().is_some(),
                 can_sync_bg_clipboard_text: HostShimRegistry::global()
                     .clipboard_bridge()
                     .is_some_and(|b| b.supports_background_text_read()),

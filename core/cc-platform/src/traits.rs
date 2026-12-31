@@ -260,24 +260,68 @@ pub trait DisplaySink: Send + Sync {
     fn detach_texture_surface(&self, stream_id: u32) -> PlatformResult<()>;
 }
 
-/// 5. Captures system loopback audio as raw PCM frames.
+/// Media transport key injected on desktop sources from Android `MediaSession`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaKey {
+    /// Toggle play/pause.
+    PlayPause,
+    /// Skip to next track.
+    Next,
+    /// Skip to previous track.
+    Prev,
+    /// Stop playback.
+    Stop,
+    /// Step system volume up.
+    VolUp,
+    /// Step system volume down.
+    VolDown,
+}
+
+/// Backend readiness state for [`GamepadOutput`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GamepadOutputStatus {
+    /// Native virtual gamepad via OpenJoystickDriver (macOS) or `/dev/uinput` (Linux).
+    NativeReady,
+    /// External companion app (OpenJoystickDriver) not installed; KB/M fallback active.
+    CompanionMissing,
+    /// Companion app installed but local socket endpoint disabled or ungranted.
+    CompanionPermissionRequired,
+    /// Zero-driver keyboard/mouse preset fallback active.
+    KbmFallback,
+}
+
+/// 5. Captures system loopback audio as interleaved `48 kHz` stereo `i16` PCM frames.
 pub trait AudioLoopback: Send + Sync {
-    /// Starts loopback capture.
-    fn start(&self, on_pcm: PcmCallback) -> PlatformResult<()>;
-    /// Stops loopback capture.
+    /// Starts loopback capture; when `mute_original` is `true`, silences the un-delayed OS path.
+    fn start(&self, mute_original: bool, on_pcm: PcmCallback) -> PlatformResult<()>;
+    /// Enables/disables delayed local speaker playback (for simultaneous Mac + remote sync).
+    fn set_local_passthrough(&self, enabled: bool, delay_ms: u32) -> PlatformResult<()>;
+    /// Stops loopback capture and local passthrough.
     fn stop(&self) -> PlatformResult<()>;
 }
 
-/// 6. Plays incoming audio frames (Android TWS Audio Out via AAudio/Oboe).
+/// 6. Plays incoming decoded PCM audio frames (`AudioTrack` behind `CcAudioSink` on Android).
 pub trait AudioOutput: Send + Sync {
     /// Starts playback at the requested sample rate and channel count.
     fn start(&self, sample_rate: u32, channels: u8) -> PlatformResult<()>;
-    /// Writes an Opus frame for playback.
-    fn write_opus_frame(&self, seq: u16, pts_ms: u32, frame: &[u8]) -> PlatformResult<()>;
+    /// Writes decoded interleaved `i16` PCM scheduled for `play_at_local_us` (`0` = immediate).
+    fn write_pcm_frame(
+        &self,
+        sample_rate: u32,
+        channels: u8,
+        pcm: &[i16],
+        play_at_local_us: u64,
+    ) -> PlatformResult<()>;
     /// Adjusts call-ducking volume percentage (`0..=100`).
     fn set_ducking(&self, percent: u8) -> PlatformResult<()>;
     /// Stops playback.
     fn stop(&self) -> PlatformResult<()>;
+}
+
+/// Injects OS media transport keys forwarded from Android TWS `MediaSession`.
+pub trait MediaKeySink: Send + Sync {
+    /// Emits a single media control key event.
+    fn inject_media_key(&self, key: MediaKey) -> PlatformResult<()>;
 }
 
 /// 7. Captures opt-in microphone audio (Phase 5 TWS Mic Call Mode).
@@ -298,10 +342,12 @@ pub trait GamepadInput: Send + Sync {
     fn stop(&self) -> PlatformResult<()>;
 }
 
-/// 9. Injects virtual gamepad state on desktop targets (or KB/M fallback).
+/// 9. Injects virtual gamepad state on desktop targets (OJD `AF_UNIX` or KB/M fallback).
 pub trait GamepadOutput: Send + Sync {
     /// Returns `true` when backed by a native virtual gamepad driver.
     fn supports_native_virtual_pad(&self) -> bool;
+    /// Returns current readiness state (used by UI setup prompts).
+    fn status(&self) -> GamepadOutputStatus;
     /// Updates virtual controller state.
     fn update_state(&self, state: GamepadStateFrame) -> PlatformResult<()>;
     /// Registers a callback for game-generated rumble events.

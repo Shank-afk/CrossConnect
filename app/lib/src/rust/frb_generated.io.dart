@@ -6,6 +6,7 @@
 import 'api.dart';
 import 'api_types.dart';
 import 'api_types_phase2.dart';
+import 'api_types_phase3.dart';
 
 import 'dart:async';
 import 'dart:convert';
@@ -37,7 +38,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ActiveTransferDto dco_decode_active_transfer_dto(dynamic raw);
 
   @protected
+  AudioHubStatusDto dco_decode_audio_hub_status_dto(dynamic raw);
+
+  @protected
+  AudioOutputTargetDto dco_decode_audio_output_target_dto(dynamic raw);
+
+  @protected
   bool dco_decode_bool(dynamic raw);
+
+  @protected
+  int dco_decode_box_autoadd_i_32(dynamic raw);
 
   @protected
   PlatformInt64 dco_decode_box_autoadd_i_64(dynamic raw);
@@ -67,6 +77,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ClipboardStatusDto dco_decode_clipboard_status_dto(dynamic raw);
 
   @protected
+  ConnectedGamepadDto dco_decode_connected_gamepad_dto(dynamic raw);
+
+  @protected
   DirListingDto dco_decode_dir_listing_dto(dynamic raw);
 
   @protected
@@ -74,6 +87,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FilePreviewRangeDto dco_decode_file_preview_range_dto(dynamic raw);
+
+  @protected
+  GamepadHubStatusDto dco_decode_gamepad_hub_status_dto(dynamic raw);
 
   @protected
   HealthStatus dco_decode_health_status(dynamic raw);
@@ -95,6 +111,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<ActiveTransferDto> dco_decode_list_active_transfer_dto(dynamic raw);
+
+  @protected
+  List<AudioOutputTargetDto> dco_decode_list_audio_output_target_dto(
+    dynamic raw,
+  );
+
+  @protected
+  List<ConnectedGamepadDto> dco_decode_list_connected_gamepad_dto(dynamic raw);
 
   @protected
   List<FileEntryDto> dco_decode_list_file_entry_dto(dynamic raw);
@@ -136,6 +160,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   String? dco_decode_opt_String(dynamic raw);
+
+  @protected
+  int? dco_decode_opt_box_autoadd_i_32(dynamic raw);
 
   @protected
   PlatformInt64? dco_decode_opt_box_autoadd_i_64(dynamic raw);
@@ -237,7 +264,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  AudioHubStatusDto sse_decode_audio_hub_status_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  AudioOutputTargetDto sse_decode_audio_output_target_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   bool sse_decode_bool(SseDeserializer deserializer);
+
+  @protected
+  int sse_decode_box_autoadd_i_32(SseDeserializer deserializer);
 
   @protected
   PlatformInt64 sse_decode_box_autoadd_i_64(SseDeserializer deserializer);
@@ -279,6 +319,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ConnectedGamepadDto sse_decode_connected_gamepad_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   DirListingDto sse_decode_dir_listing_dto(SseDeserializer deserializer);
 
   @protected
@@ -286,6 +331,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FilePreviewRangeDto sse_decode_file_preview_range_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  GamepadHubStatusDto sse_decode_gamepad_hub_status_dto(
     SseDeserializer deserializer,
   );
 
@@ -309,6 +359,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<ActiveTransferDto> sse_decode_list_active_transfer_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<AudioOutputTargetDto> sse_decode_list_audio_output_target_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<ConnectedGamepadDto> sse_decode_list_connected_gamepad_dto(
     SseDeserializer deserializer,
   );
 
@@ -366,6 +426,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   String? sse_decode_opt_String(SseDeserializer deserializer);
+
+  @protected
+  int? sse_decode_opt_box_autoadd_i_32(SseDeserializer deserializer);
 
   @protected
   PlatformInt64? sse_decode_opt_box_autoadd_i_64(SseDeserializer deserializer);
@@ -491,7 +554,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_audio_hub_status_dto(
+    AudioHubStatusDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_audio_output_target_dto(
+    AudioOutputTargetDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_bool(bool self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_i_32(int self, SseSerializer serializer);
 
   @protected
   void sse_encode_box_autoadd_i_64(
@@ -542,6 +620,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_connected_gamepad_dto(
+    ConnectedGamepadDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_dir_listing_dto(DirListingDto self, SseSerializer serializer);
 
   @protected
@@ -550,6 +634,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_file_preview_range_dto(
     FilePreviewRangeDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_gamepad_hub_status_dto(
+    GamepadHubStatusDto self,
     SseSerializer serializer,
   );
 
@@ -574,6 +664,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_active_transfer_dto(
     List<ActiveTransferDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_audio_output_target_dto(
+    List<AudioOutputTargetDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_connected_gamepad_dto(
+    List<ConnectedGamepadDto> self,
     SseSerializer serializer,
   );
 
@@ -648,6 +750,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_opt_String(String? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_i_32(int? self, SseSerializer serializer);
 
   @protected
   void sse_encode_opt_box_autoadd_i_64(

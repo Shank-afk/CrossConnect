@@ -37,6 +37,12 @@
 		CC0500020000000000000007 /* CcHidMap.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0500010000000000000007 /* CcHidMap.swift */; };
 		CC0500020000000000000008 /* CcInputShim.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0500010000000000000008 /* CcInputShim.swift */; };
 		CC0500020000000000000009 /* CcCursorShield.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0500010000000000000009 /* CcCursorShield.swift */; };
+		CC050002000000000000000A /* CcAudioTap.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC050001000000000000000A /* CcAudioTap.swift */; };
+		CC050002000000000000000B /* CcLocalAudioOut.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC050001000000000000000B /* CcLocalAudioOut.swift */; };
+		CC050002000000000000000C /* CcMediaControl.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC050001000000000000000C /* CcMediaControl.swift */; };
+		CC050002000000000000000D /* CcGamepadKbm.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC050001000000000000000D /* CcGamepadKbm.swift */; };
+		CC050002000000000000000E /* CcBridgePhase3.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC050001000000000000000E /* CcBridgePhase3.swift */; };
+		CC050002000000000000000F /* CcAudioPcm.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC050001000000000000000F /* CcAudioPcm.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -98,6 +104,12 @@
 		CC0500010000000000000007 /* CcHidMap.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CcHidMap.swift; sourceTree = "<group>"; };
 		CC0500010000000000000008 /* CcInputShim.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CcInputShim.swift; sourceTree = "<group>"; };
 		CC0500010000000000000009 /* CcCursorShield.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CcCursorShield.swift; sourceTree = "<group>"; };
+		CC050001000000000000000A /* CcAudioTap.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CcAudioTap.swift; sourceTree = "<group>"; };
+		CC050001000000000000000B /* CcLocalAudioOut.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CcLocalAudioOut.swift; sourceTree = "<group>"; };
+		CC050001000000000000000C /* CcMediaControl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CcMediaControl.swift; sourceTree = "<group>"; };
+		CC050001000000000000000D /* CcGamepadKbm.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CcGamepadKbm.swift; sourceTree = "<group>"; };
+		CC050001000000000000000E /* CcBridgePhase3.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CcBridgePhase3.swift; sourceTree = "<group>"; };
+		CC050001000000000000000F /* CcAudioPcm.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CcAudioPcm.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -207,6 +219,12 @@
 				CC0500010000000000000007 /* CcHidMap.swift */,
 				CC0500010000000000000008 /* CcInputShim.swift */,
 				CC0500010000000000000009 /* CcCursorShield.swift */,
+				CC050001000000000000000A /* CcAudioTap.swift */,
+				CC050001000000000000000B /* CcLocalAudioOut.swift */,
+				CC050001000000000000000C /* CcMediaControl.swift */,
+				CC050001000000000000000D /* CcGamepadKbm.swift */,
+				CC050001000000000000000E /* CcBridgePhase3.swift */,
+				CC050001000000000000000F /* CcAudioPcm.swift */,
 			);
 			path = CrossConnect;
 			sourceTree = "<group>";
@@ -421,6 +439,12 @@
 				CC0500020000000000000007 /* CcHidMap.swift in Sources */,
 				CC0500020000000000000008 /* CcInputShim.swift in Sources */,
 				CC0500020000000000000009 /* CcCursorShield.swift in Sources */,
+				CC050002000000000000000A /* CcAudioTap.swift in Sources */,
+				CC050002000000000000000B /* CcLocalAudioOut.swift in Sources */,
+				CC050002000000000000000C /* CcMediaControl.swift in Sources */,
+				CC050002000000000000000D /* CcGamepadKbm.swift in Sources */,
+				CC050002000000000000000E /* CcBridgePhase3.swift in Sources */,
+				CC050002000000000000000F /* CcAudioPcm.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -1,7 +1,7 @@
 //! Authenticated `crossconnect/1` peer connection handle (streams, datagrams, ping-pong RTT).
 
 use std::net::SocketAddr;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bytes::BytesMut;
 use cc_protocol::identity::PeerId;
@@ -15,6 +15,12 @@ use crate::framing::{
     read_proto_frame, read_stream_kind, with_timeout, write_proto_frame, write_stream_header,
 };
 use crate::identity::CertHash;
+
+fn now_unix_us() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_micros()).unwrap_or(u64::MAX))
+}
 
 /// Default timeout for a control-stream ping-pong round trip.
 pub const PING_TIMEOUT: Duration = Duration::from_secs(5);
@@ -235,6 +241,7 @@ impl PeerConnection {
                 body: Some(control_message::Body::Pong(proto::Pong {
                     seq: ping.seq,
                     echoed_sent_at_us: ping.sent_at_us,
+                    responder_time_us: now_unix_us(),
                 })),
             };
             write_proto_frame(send, StreamKind::Control, &pong).await?;

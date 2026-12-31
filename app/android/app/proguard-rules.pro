@@ -62,9 +62,29 @@
     public void releaseAll();
 }
 
+-keep interface com.crossconnect.crossconnect_app.crossconnect.CcAudioSink { *; }
+
+-keep class com.crossconnect.crossconnect_app.crossconnect.CcAudioHub {
+    public boolean start(int, int);
+    public boolean writePcm(short[], int, long);
+    public boolean setDucking(int);
+    public void stop();
+}
+
+-keep class com.crossconnect.crossconnect_app.crossconnect.CcGamepadHub {
+    public boolean setRumble(int, int, int, int);
+}
+
 -keepclassmembers class com.crossconnect.crossconnect_app.crossconnect.CrossConnectService {
     private static native boolean nativeRegisterClipboardBridge(com.crossconnect.crossconnect_app.crossconnect.CcClipboard);
     private static native boolean nativeRegisterInputInjectBridge(java.lang.Object);
     private static native int nativePushClipboardItem(java.lang.String, byte[], boolean, boolean);
     private static native void nativeTriggerLocalPanic();
+    private static native void nativeOnNetworkChanged();
+    private static native boolean nativeRegisterPhase3Bridges(com.crossconnect.crossconnect_app.crossconnect.CcAudioHub, com.crossconnect.crossconnect_app.crossconnect.CcGamepadHub);
+    private static native void nativeUnregisterPhase3Bridges();
+    private static native void nativePushGamepadState(int, int, int, int, int, int, int, int);
+    private static native void nativeAnnounceGamepad(int, boolean, java.lang.String, boolean);
+    private static native void nativeSendMediaCommand(int);
+    private static native void nativeSetCallDucking(boolean, int);
 }

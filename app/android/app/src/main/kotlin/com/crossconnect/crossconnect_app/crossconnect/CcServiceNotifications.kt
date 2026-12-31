@@ -86,13 +86,16 @@ internal object CcServiceNotifications {
         }
     }
 
-    fun foregroundServiceTypeMask(context: Context): Int {
+    fun foregroundServiceTypeMask(context: Context, mediaPlaybackActive: Boolean = false): Int {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             return 0
         }
         var mask = 0
         if (hasConnectedDevicePrerequisites(context)) {
             mask = mask or ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+        }
+        if (mediaPlaybackActive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            mask = mask or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
         }
         return mask
     }

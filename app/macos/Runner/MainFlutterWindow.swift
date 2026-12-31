@@ -12,6 +12,7 @@ class MainFlutterWindow: NSWindow, NSDraggingDestination {
 
     RegisterGeneratedPlugins(registry: flutterViewController)
     CcFilePicker.shared.attach(messenger: flutterViewController.engine.binaryMessenger)
+    CcOjdAuth.shared.attach(messenger: flutterViewController.engine.binaryMessenger)
     registerForDraggedTypes([.fileURL])
 
     super.awakeFromNib()

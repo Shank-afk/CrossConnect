@@ -391,7 +391,7 @@ void main() {
 
       await tester.tap(find.text('Hub'));
       await tester.pumpAndSettle();
-      expect(find.textContaining('Planned · Phase 3'), findsWidgets);
+      expect(find.text('Audio & Gamepad Hub'), findsOneWidget);
       expect(tester.takeException(), isNull);
 
       await tester.tap(find.text('Settings'));

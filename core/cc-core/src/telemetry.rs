@@ -46,6 +46,18 @@ const ALLOWED_FIELDS: &[&str] = &[
     "congestion_events",
     "mtu",
     "sent_packets",
+    "tx_frames",
+    "tx_errs",
+    "targets",
+    "pkt_bytes",
+    "rx_frames",
+    "write_errs",
+    "peak_i16",
+    "clock_offset_ms",
+    "play_delta_ms",
+    "local_enabled",
+    "local_delay_ms",
+    "last_err",
     "message",
 ];
 
@@ -189,7 +201,7 @@ impl AllowlistVisitor {
         let Some(&canonical) = ALLOWED_FIELDS.iter().find(|&&allowed| allowed == name) else {
             return;
         };
-        let sanitized = if canonical == "message" {
+        let sanitized = if canonical == "message" || canonical == "last_err" {
             sanitize_message(&raw)
         } else {
             sanitize_value(&raw)

@@ -285,6 +285,9 @@ pub extern "system" fn JNI_OnLoad(vm: JavaVM, _reserved: *mut c_void) -> jint {
     if let Ok(vm_ptr) = unsafe { JavaVM::from_raw(vm.get_java_vm_pointer()) } {
         super::android_jni_p2::set_java_vm(vm_ptr);
     }
+    if let Ok(vm_ptr) = unsafe { JavaVM::from_raw(vm.get_java_vm_pointer()) } {
+        super::android_jni_p3::set_java_vm(vm_ptr);
+    }
     let _ = JAVA_VM.set(vm);
     JNI_VERSION_1_6
 }

@@ -25,37 +25,6 @@ const kvmDisplayPlannedTab = PlannedTab(
   ],
 );
 
-const peripheralHubPlannedTab = PlannedTab(
-  title: 'Peripheral Hub',
-  subtitle: 'Bridges Bluetooth peripherals from Android → other connected devices only.',
-  items: [
-    PlannedFeatureItem(
-      icon: Icons.headphones,
-      name: 'TWS Audio Out',
-      phase: 3,
-      description:
-          'Desktop loopback → Opus over QUIC datagrams → Android AAudio/Oboe '
-          'with active-source switching and 1-click Pin.',
-    ),
-    PlannedFeatureItem(
-      icon: Icons.sports_esports,
-      name: 'Gamepad Bridge & Rumble',
-      phase: 3,
-      description:
-          'Low-latency Android MotionEvent/KeyEvent datagrams (< 5 ms LAN) with '
-          'reliable rumble back-channel.',
-    ),
-    PlannedFeatureItem(
-      icon: Icons.mic,
-      name: 'Opt-in TWS Mic Call Mode & BT KB/Mouse',
-      phase: 5,
-      description:
-          'Opt-in microphone forwarding and reverse Bluetooth keyboard/mouse KVM, '
-          'plus optional Shizuku Pro Mode.',
-    ),
-  ],
-);
-
 const filesHistoryPlannedTab = PlannedTab(
   title: 'Files, Clipboard & History',
   subtitle: 'Local-only storage browsing, clipboard sync, and 21-day Mesh Session log.',

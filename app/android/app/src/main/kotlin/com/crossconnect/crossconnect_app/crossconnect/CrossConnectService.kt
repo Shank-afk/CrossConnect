@@ -36,6 +36,7 @@ class CrossConnectService : Service() {
     private var multicastLock: WifiManager.MulticastLock? = null
     private var networkMonitor: CcNetworkMonitor? = null
     private var clipboard: CcClipboard? = null
+    @Volatile private var phase3Host: CcPhase3Host? = null
     @Volatile private var coreStarted = false
     @Volatile private var startQueued = false
     @Volatile private var stopping = false
@@ -110,6 +111,8 @@ class CrossConnectService : Service() {
         val cb = clipboard ?: CcClipboard(applicationContext).also { clipboard = it }
         cb.startScreenshotObserver()
         runCatching { nativeRegisterClipboardBridge(cb) }
+        val p3 = phase3Host ?: CcPhase3Host(this, applicationContext) { stopping }.also { phase3Host = it }
+        p3.start()
         scheduleBootstrap(isStickyRestart = isStickyRestart)
         return START_STICKY
     }
@@ -120,10 +123,9 @@ class CrossConnectService : Service() {
         if (serviceRef?.get() === this) {
             serviceRef = null
         }
-        networkMonitor?.stop()
-        networkMonitor = null
-        clipboard?.stopScreenshotObserver()
-        clipboard = null
+        networkMonitor?.stop(); networkMonitor = null
+        clipboard?.stopScreenshotObserver(); clipboard = null
+        phase3Host?.stop(); phase3Host = null
         releaseMulticastLock()
         try {
             lifecycleExecutor.execute { shutdownCore() }
@@ -196,6 +198,7 @@ class CrossConnectService : Service() {
     private fun shutdownCore(onlyIfStopping: Boolean = false) {
         networkMonitor?.stop(); networkMonitor = null
         clipboard?.stopScreenshotObserver(); clipboard = null
+        phase3Host?.stop(); phase3Host = null
         releaseMulticastLock()
         val shouldStop = synchronized(coreLock) {
             if (!coreStarted || (onlyIfStopping && !stopping)) {
@@ -216,6 +219,7 @@ class CrossConnectService : Service() {
     private fun shutdownCoreAndStop() {
         networkMonitor?.stop(); networkMonitor = null
         clipboard?.stopScreenshotObserver(); clipboard = null
+        phase3Host?.stop(); phase3Host = null
         releaseMulticastLock()
         try {
             lifecycleExecutor.execute {
@@ -266,25 +270,11 @@ class CrossConnectService : Service() {
         }
     }
 
-    private fun safeStatusSummary(): String {
-        if (!coreStarted) {
-            return "CrossConnect · Starting"
-        }
-        return try {
-            nativeGetStatusSummary()
-        } catch (_: UnsatisfiedLinkError) {
-            "CrossConnect · Ready"
-        }
-    }
-
-    private fun safeHasActiveOrPairedPeers(): Boolean {
-        return try {
-            nativeHasActiveOrPairedPeers()
-        } catch (_: UnsatisfiedLinkError) {
-            false
-        }
-    }
-
+    private fun safeStatusSummary(): String = if (!coreStarted) "CrossConnect · Starting" else runCatching { nativeGetStatusSummary() }.getOrDefault("CrossConnect · Ready")
+    private fun safeHasActiveOrPairedPeers(): Boolean = runCatching { nativeHasActiveOrPairedPeers() }.getOrDefault(false)
+    fun currentStatusSummary(): String = safeStatusSummary()
+    fun handleGamepadKey(ev: android.view.KeyEvent): Boolean = phase3Host?.gamepadHub?.handleKeyEvent(ev) == true
+    fun handleGamepadMotion(ev: android.view.MotionEvent): Boolean = phase3Host?.gamepadHub?.handleMotionEvent(ev) == true
     private fun acquireMulticastLock() { multicastLock = CcMulticastLock.acquire(this, multicastLock) }
     private fun releaseMulticastLock() { CcMulticastLock.release(multicastLock); multicastLock = null }
     fun triggerReadClipboardNow() { clipboard?.readAndPushOnFocus() }
@@ -320,19 +310,16 @@ class CrossConnectService : Service() {
 
         @JvmStatic
         fun pushClipboardToNative(mime: String, data: ByteArray, concealed: Boolean, isScreenshot: Boolean) {
-            if (CrossConnectApplication.ensureNativeLibraryLoaded()) {
-                runCatching {
-                    val rc = nativePushClipboardItem(mime, data, concealed, isScreenshot)
-                    if (rc != 0) {
-                        Log.w(TAG, "nativePushClipboardItem failed rc=$rc mime=$mime bytes=${data.size}")
-                    } else {
-                        Log.i(TAG, "pushed clipboard mime=$mime bytes=${data.size} concealed=$concealed shot=$isScreenshot")
-                    }
-                }.onFailure { err ->
-                    Log.w(TAG, "nativePushClipboardItem threw ${err.javaClass.simpleName}")
-                }
-            }
+            if (!CrossConnectApplication.ensureNativeLibraryLoaded()) return
+            runCatching { nativePushClipboardItem(mime, data, concealed, isScreenshot) }
+                .onFailure { Log.w(TAG, "nativePushClipboardItem threw ${it.javaClass.simpleName}") }
         }
+        fun registerPhase3Native(a: CcAudioHub, g: CcGamepadHub) { if (CrossConnectApplication.ensureNativeLibraryLoaded()) runCatching { nativeRegisterPhase3Bridges(a, g) } }
+        fun unregisterPhase3Native() { if (CrossConnectApplication.ensureNativeLibraryLoaded()) runCatching { nativeUnregisterPhase3Bridges() } }
+        fun pushGamepadStateNative(p: Int, b: Int, lx: Int, ly: Int, rx: Int, ry: Int, lt: Int, rt: Int) { if (CrossConnectApplication.ensureNativeLibraryLoaded()) runCatching { nativePushGamepadState(p, b, lx, ly, rx, ry, lt, rt) } }
+        fun announceGamepadNative(p: Int, c: Boolean, n: String, r: Boolean) { if (CrossConnectApplication.ensureNativeLibraryLoaded()) runCatching { nativeAnnounceGamepad(p, c, n, r) } }
+        fun sendMediaCommandNative(k: Int) { if (CrossConnectApplication.ensureNativeLibraryLoaded()) runCatching { nativeSendMediaCommand(k) } }
+        fun setCallDuckingNative(a: Boolean, p: Int) { if (CrossConnectApplication.ensureNativeLibraryLoaded()) runCatching { nativeSetCallDucking(a, p) } }
 
         /**
          * Registers native Keystore/permission shims and bootstrap defaults once
@@ -351,42 +338,22 @@ class CrossConnectService : Service() {
             }
         }
 
-        @JvmStatic
-        private external fun nativeRegisterBridges(keystore: CcKeystore, permissions: CcPermissions): Boolean
-
-        @JvmStatic
-        private external fun nativeSetHostBootstrap(dataDir: String, displayName: String): Boolean
-
-        @JvmStatic
-        private external fun nativeStartCore(dataDir: String, displayName: String): Boolean
-
-        @JvmStatic
-        private external fun nativeStopCore()
-
-        @JvmStatic
-        private external fun nativeHasActiveOrPairedPeers(): Boolean
-
-        @JvmStatic
-        private external fun nativeGetStatusSummary(): String
-
-        @JvmStatic
-        private external fun nativeRegisterClipboardBridge(clipboard: CcClipboard): Boolean
-
-        @JvmStatic
-        private external fun nativeRegisterInputInjectBridge(injector: Any?): Boolean
-
-        @JvmStatic
-        private external fun nativePushClipboardItem(
-            mime: String,
-            bytes: ByteArray,
-            concealed: Boolean,
-            isScreenshot: Boolean,
-        ): Int
-
-        @JvmStatic
-        private external fun nativeTriggerLocalPanic()
-
-        @JvmStatic
-        private external fun nativeOnNetworkChanged()
+        @JvmStatic private external fun nativeRegisterBridges(keystore: CcKeystore, permissions: CcPermissions): Boolean
+        @JvmStatic private external fun nativeSetHostBootstrap(dataDir: String, displayName: String): Boolean
+        @JvmStatic private external fun nativeStartCore(dataDir: String, displayName: String): Boolean
+        @JvmStatic private external fun nativeStopCore()
+        @JvmStatic private external fun nativeHasActiveOrPairedPeers(): Boolean
+        @JvmStatic private external fun nativeGetStatusSummary(): String
+        @JvmStatic private external fun nativeRegisterClipboardBridge(clipboard: CcClipboard): Boolean
+        @JvmStatic private external fun nativeRegisterInputInjectBridge(injector: Any?): Boolean
+        @JvmStatic private external fun nativePushClipboardItem(mime: String, bytes: ByteArray, concealed: Boolean, isScreenshot: Boolean): Int
+        @JvmStatic private external fun nativeTriggerLocalPanic()
+        @JvmStatic private external fun nativeOnNetworkChanged()
+        @JvmStatic private external fun nativeRegisterPhase3Bridges(audioHub: CcAudioHub, gamepadHub: CcGamepadHub): Boolean
+        @JvmStatic private external fun nativeUnregisterPhase3Bridges()
+        @JvmStatic private external fun nativePushGamepadState(padId: Int, buttons: Int, lx: Int, ly: Int, rx: Int, ry: Int, lt: Int, rt: Int)
+        @JvmStatic private external fun nativeAnnounceGamepad(padId: Int, connected: Boolean, name: String, hasRumble: Boolean)
+        @JvmStatic private external fun nativeSendMediaCommand(keyCode: Int)
+        @JvmStatic private external fun nativeSetCallDucking(active: Boolean, percent: Int)
     }
 }

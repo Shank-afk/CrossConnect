@@ -52,6 +52,7 @@ fn stream_frame_round_trip_concatenation_and_malformed_protobuf() {
         body: Some(proto::control_message::Body::Pong(proto::Pong {
             seq: 42,
             echoed_sent_at_us: 123_456,
+            responder_time_us: 123_500,
         })),
     };
     let mut buf = BytesMut::new();

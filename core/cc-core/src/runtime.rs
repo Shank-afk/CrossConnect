@@ -14,19 +14,22 @@ use cc_protocol::identity::PeerId;
 use cc_protocol::state::{MeshSessionState, MeshSessionTracker};
 use tokio::runtime::Runtime as TokioRuntime;
 use tokio::sync::{Mutex as AsyncMutex, Notify, broadcast, watch};
-use tracing::{info, warn};
 
 use crate::api_types::{NearbyPeerDto, PeerSummaryDto, RuntimeSnapshotDto};
-use crate::clipboard_service::ClipboardService;
-use crate::kvm_router::KvmRouter;
 use crate::runtime_dto::seed_default_own_roots_once;
-use crate::runtime_identity::{load_or_create_identity, sanitize_name};
+use crate::runtime_identity::{
+    load_or_create_identity, reconcile_and_prune_on_start, sanitize_name,
+};
 use crate::runtime_pairing::PairingState;
 use crate::runtime_pairing_init::{default_bind_ip, pairing_status_dto};
 use crate::runtime_sessions::LivePeerState;
 use crate::store::{DB_FILE_NAME, Store, now_unix_ms, resolve_data_dir};
 use crate::telemetry::init_telemetry;
 use crate::transfer_mgr::TransferManager;
+use crate::{
+    audio_router::AudioRouter, clipboard_service::ClipboardService, gamepad_router::GamepadRouter,
+    kvm_router::KvmRouter,
+};
 
 pub(crate) use crate::runtime_dto::permission_snapshot_dto;
 
@@ -71,6 +74,8 @@ pub struct CoreRuntime {
     pub(crate) transfer_mgr: Arc<TransferManager>,
     pub(crate) clipboard_svc: Arc<ClipboardService>,
     pub(crate) kvm_router: Arc<KvmRouter>,
+    pub(crate) audio_router: Arc<AudioRouter>,
+    pub(crate) gamepad_router: Arc<GamepadRouter>,
     events_tx: broadcast::Sender<()>,
     shutdown_tx: watch::Sender<bool>,
 }
@@ -143,40 +148,7 @@ impl CoreRuntime {
         let store = Arc::new(Store::open(&db_path).map_err(|e| e.to_string())?);
 
         let startup_now = now_unix_ms();
-        let initial_tracker = match store.reconcile_open_mesh_sessions(startup_now) {
-            Ok(Some(resumed)) => {
-                let started_ms = u64::try_from(resumed.started_at_ms).unwrap_or(0);
-                let left_ms = u64::try_from(
-                    resumed
-                        .last_peer_left_at_ms
-                        .unwrap_or(resumed.updated_at_ms),
-                )
-                .unwrap_or(0);
-                MeshSessionTracker::restore_open_grace(resumed.session_id, started_ms, left_ms)
-            }
-            Ok(None) => MeshSessionTracker::new(),
-            Err(err) => {
-                warn!(
-                    subsystem = "history",
-                    event = "reconcile_sessions_failed",
-                    "failed to reconcile open mesh sessions at startup"
-                );
-                let _ = err;
-                MeshSessionTracker::new()
-            }
-        };
-
-        // 21-day retention pruning after closing stale open sessions.
-        if let Ok(report) = store.prune_expired(startup_now) {
-            info!(
-                subsystem = "history",
-                event = "startup_prune",
-                pruned_events = report.pruned_events as u64,
-                pruned_sessions = report.pruned_sessions as u64,
-                pruned_tombstones = report.pruned_tombstones as u64,
-                "pruned expired history records"
-            );
-        }
+        let initial_tracker = reconcile_and_prune_on_start(&store, startup_now);
 
         let (identity, using_ephemeral) = load_or_create_identity(&store)?;
         let pins = TlsPinCache::new();
@@ -214,6 +186,16 @@ impl CoreRuntime {
         seed_default_own_roots_once(&store, &storage);
 
         let tokio_handle = tokio_rt.handle().clone();
+        let gamepad_router = Arc::new(GamepadRouter::new());
+        if let Ok(peers) = store.list_peers() {
+            gamepad_router.set_authorized_peers(
+                peers
+                    .into_iter()
+                    .filter(|p| p.permissions.allow_audio_gamepad)
+                    .map(|p| p.peer_id)
+                    .collect(),
+            );
+        }
         let rt = Arc::new(Self {
             tokio_handle,
             tokio_rt: StdMutex::new(Some(tokio_rt)),
@@ -241,6 +223,8 @@ impl CoreRuntime {
             transfer_mgr: Arc::new(TransferManager::new()),
             clipboard_svc: Arc::new(ClipboardService::new()),
             kvm_router: Arc::new(KvmRouter::new()),
+            audio_router: Arc::new(AudioRouter::new()),
+            gamepad_router,
             events_tx,
             shutdown_tx,
         });
@@ -339,6 +323,8 @@ impl CoreRuntime {
     pub fn shutdown(&self) {
         self.kvm_router
             .trigger_local_panic("Runtime shutting down.");
+        crate::audio_ctrl::stop_loopback_if_present();
+        self.audio_router.stop_playback();
         let _ = self.shutdown_tx.send(true);
         self.set_pairing_window_state(false, 0);
         let rt_opt = self.tokio_rt.lock().ok().and_then(|mut g| g.take());

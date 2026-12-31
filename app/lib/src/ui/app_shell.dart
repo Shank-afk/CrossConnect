@@ -5,14 +5,15 @@ import 'package:crossconnect_app/src/state/crossconnect_client.dart';
 import 'package:crossconnect_app/src/state/host_channel.dart';
 import 'package:crossconnect_app/src/state/models.dart';
 import 'package:crossconnect_app/src/state/phase2_client.dart';
+import 'package:crossconnect_app/src/state/phase3_client.dart';
 import 'package:crossconnect_app/src/ui/device_detail_screen.dart';
 import 'package:crossconnect_app/src/ui/devices_screen.dart';
 import 'package:crossconnect_app/src/ui/files_hub_tab.dart';
+import 'package:crossconnect_app/src/ui/hub_screen.dart';
 import 'package:crossconnect_app/src/ui/kvm_screen.dart';
 import 'package:crossconnect_app/src/ui/onboarding_screen.dart';
 import 'package:crossconnect_app/src/ui/pair_sheet.dart';
 import 'package:crossconnect_app/src/ui/settings_screen.dart';
-import 'package:crossconnect_app/src/ui/widgets/planned_tabs_data.dart';
 import 'package:crossconnect_app/src/ui/widgets/shell_states.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -25,10 +26,12 @@ class CrossConnectShell extends StatefulWidget {
     required this.defaultDataDir,
     required this.defaultDeviceName,
     this.phase2Client = const FrbPhase2Client(),
+    this.phase3Client = const FrbPhase3Client(),
   });
 
   final CrossConnectClient client;
   final Phase2Client phase2Client;
+  final Phase3Client phase3Client;
   final String defaultDataDir;
   final String defaultDeviceName;
 
@@ -80,10 +83,9 @@ class _CrossConnectShellState extends State<CrossConnectShell> {
   }
 
   void _showErrorSnackBar(String message) {
-    if (mounted) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(message)));
-    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
   }
 
   Future<void> _bootstrap() async {
@@ -109,14 +111,10 @@ class _CrossConnectShellState extends State<CrossConnectShell> {
       await _sub?.cancel();
       _sub = widget.client.watchEvents().listen(
         (next) {
-          if (mounted) {
-            setState(() => _setSnapshot(next));
-          }
+          if (mounted) setState(() => _setSnapshot(next));
         },
         onError: (Object err) {
-          if (mounted) {
-            setState(() => _loadError = '$err');
-          }
+          if (mounted) setState(() => _loadError = '$err');
         },
         onDone: () {
           if (mounted) {
@@ -319,7 +317,7 @@ class _CrossConnectShellState extends State<CrossConnectShell> {
         snapshot: snap,
         onOpenPermissionSettings: widget.client.openPermissionSettings,
       ),
-      peripheralHubPlannedTab,
+      HubScreen(client: widget.phase3Client, snapshot: snap),
       FilesHubTab(
         client: widget.phase2Client,
         snapshot: snap,

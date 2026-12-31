@@ -30,6 +30,10 @@
 	<string>$(PRODUCT_COPYRIGHT)</string>
 	<key>NSCameraUsageDescription</key>
 	<string>CrossConnect uses the camera only when you scan a device pairing QR code. All processing stays 100% local.</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>CrossConnect captures system audio only while you stream sound to a paired local device. No audio leaves your local network.</string>
+	<key>NSScreenCaptureUsageDescription</key>
+	<string>CrossConnect uses Screen Recording only on older macOS versions for local audio capture and display sharing.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>CrossConnect discovers and connects directly to your paired devices on the local network. No cloud servers are used.</string>
 	<key>NSMainNibFile</key>

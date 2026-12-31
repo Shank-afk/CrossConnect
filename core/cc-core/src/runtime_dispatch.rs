@@ -7,10 +7,11 @@ use cc_protocol::wire::{Datagram, StreamKind};
 use quinn::VarInt;
 use tracing::warn;
 
-use crate::authz::{authorize_datagram, authorize_stream};
+use crate::authz::{authorize_control_message, authorize_datagram, authorize_stream};
 use crate::clipboard_service::handle_incoming_clipboard_stream;
 use crate::history_sync_service::{handle_history_sync_stream, trigger_history_sync_with_peer};
 use crate::kvm_io::handle_incoming_kvm_stream;
+use crate::peripheral_io::handle_incoming_peripheral_stream;
 use crate::runtime::CoreRuntime;
 use crate::storage_service::{handle_storage_range_stream, handle_storage_rpc_stream};
 use crate::transfer_bulk::handle_incoming_file_bulk;
@@ -18,6 +19,13 @@ use crate::transfer_bulk::handle_incoming_file_bulk;
 /// Serves all bidi streams, uni `FILE_BULK` streams, and hot-path datagrams for `conn`.
 pub(crate) async fn serve_authenticated_peer(rt: Arc<CoreRuntime>, conn: PeerConnection) {
     let peer_id = conn.peer_id();
+    let audio_ok = rt
+        .store
+        .get_peer(peer_id)
+        .ok()
+        .flatten()
+        .is_some_and(|p| p.permissions.allow_audio_gamepad);
+    rt.gamepad_router.set_peer_authorized(peer_id, audio_ok);
     // Auto-pull/push history metadata with eligible Own peers upon connect.
     trigger_history_sync_with_peer(rt.clone(), conn.clone());
 
@@ -59,8 +67,20 @@ pub(crate) async fn serve_authenticated_peer(rt: Arc<CoreRuntime>, conn: PeerCon
                         m.buttons,
                     );
                 }
+                Datagram::OpusAudio(a) => {
+                    if a.seq.is_multiple_of(100) {
+                        crate::audio_ctrl::spawn_clock_sync_if_needed(
+                            rt_dg.clone(),
+                            conn_dg.clone(),
+                        );
+                    }
+                    rt_dg.audio_router.decode_incoming_frame(peer_id, a);
+                }
+                Datagram::GamepadState(gp) => {
+                    rt_dg.gamepad_router.on_remote_state(peer_id, gp);
+                }
                 _ => {
-                    // Audio/video/gamepad datagrams land in Phases 3-4.
+                    // Video/mic datagrams land in Phases 4-5.
                 }
             }
         }
@@ -68,7 +88,14 @@ pub(crate) async fn serve_authenticated_peer(rt: Arc<CoreRuntime>, conn: PeerCon
 
     while let Ok((kind, mut send, mut recv)) = conn.accept_stream().await {
         if kind == StreamKind::Control {
-            let _ = conn.handle_control_once(&mut send, &mut recv).await;
+            if let Ok(msg) = conn.handle_control_once(&mut send, &mut recv).await
+                && let Some(cc_protocol::wire::proto::control_message::Body::AudioRoute(ev)) =
+                    &msg.body
+                && authorize_control_message(&rt.store, peer_id, &msg).is_ok()
+            {
+                rt.audio_router.on_route_event(peer_id, ev);
+                rt.notify_changed();
+            }
             continue;
         }
         if authorize_stream(&rt.store, peer_id, kind).is_err() {
@@ -102,6 +129,11 @@ pub(crate) async fn serve_authenticated_peer(rt: Arc<CoreRuntime>, conn: PeerCon
             StreamKind::KvmReliable => {
                 tokio::spawn(async move {
                     handle_incoming_kvm_stream(rt_s, peer_id, send, recv).await;
+                });
+            }
+            StreamKind::PeripheralCtrl => {
+                tokio::spawn(async move {
+                    handle_incoming_peripheral_stream(rt_s, peer_id, send, recv).await;
                 });
             }
             other => {
@@ -152,6 +184,10 @@ pub(crate) async fn serve_authenticated_peer(rt: Arc<CoreRuntime>, conn: PeerCon
         }
     }
     rt.kvm_router.on_peer_disconnected(peer_id);
+    if rt.audio_router.on_peer_disconnected(peer_id) {
+        crate::audio_ctrl::stop_loopback_if_present();
+    }
+    rt.gamepad_router.on_peer_disconnected(peer_id);
 }
 
 /// Returns the active Mesh Session ID, opening one immediately if none exists.

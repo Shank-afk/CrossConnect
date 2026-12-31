@@ -9,6 +9,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
+import android.view.KeyEvent
+import android.view.MotionEvent
 import java.util.concurrent.Executors
 import com.crossconnect.crossconnect_app.crossconnect.CcFilePicker
 import com.crossconnect.crossconnect_app.crossconnect.CrossConnectService
@@ -204,6 +206,16 @@ class MainActivity : FlutterActivity() {
     override fun onDestroy() {
         ioExecutor.shutdownNow()
         super.onDestroy()
+    }
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (boundService?.handleGamepadMotion(event) == true) return true
+        return super.dispatchGenericMotionEvent(event)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (boundService?.handleGamepadKey(event) == true) return true
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onStart() {

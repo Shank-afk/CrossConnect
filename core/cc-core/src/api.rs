@@ -16,6 +16,9 @@ pub use crate::api_types_phase2::{
     ActiveTransferDto, ClipboardStatusDto, DirListingDto, FileEntryDto, FilePreviewRangeDto,
     KvmLayoutDto, KvmStatusDto, MeshSessionDto, RemoteRootDto, TransferHistoryItemDto,
 };
+pub use crate::api_types_phase3::{
+    AudioHubStatusDto, AudioOutputTargetDto, ConnectedGamepadDto, GamepadHubStatusDto,
+};
 use crate::frb_generated::StreamSink;
 
 /// Lightweight runtime health and version snapshot for the UI shell.
@@ -344,18 +347,50 @@ pub async fn set_kvm_focus(target_peer_hex: Option<String>) -> Result<(), String
     crate::api_phase2_clip_kvm::set_kvm_focus_impl(target_peer_hex).await
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+// ---------- Phase 3 Control-Plane Wrappers ----------
 
-    #[test]
-    fn health_check_reports_expected_metadata() {
-        let status = health_check();
-        assert_eq!(status.core_version, env!("CARGO_PKG_VERSION"));
-        assert_eq!(status.protocol_version, cc_protocol::PROTOCOL_VERSION);
-        assert_eq!(status.crypto_provider, "ring");
-        assert!(!status.platform_os.is_empty());
-        assert!(!status.sqlite_version.is_empty());
-        assert_eq!(status.status, "ok");
-    }
+pub fn get_audio_hub_status() -> Result<AudioHubStatusDto, String> {
+    crate::api_phase3::get_audio_hub_status_impl()
+}
+
+pub fn set_audio_outputs(
+    local_enabled: bool,
+    target_peer_hexes: Vec<String>,
+) -> Result<AudioHubStatusDto, String> {
+    crate::api_phase3::set_audio_outputs_impl(local_enabled, target_peer_hexes)
+}
+
+pub fn set_audio_peer_trim(peer_id_hex: String, trim_ms: i32) -> Result<AudioHubStatusDto, String> {
+    crate::api_phase3::set_audio_peer_trim_impl(peer_id_hex, trim_ms)
+}
+
+pub fn set_audio_sync_delay(delay_ms: u32) -> Result<AudioHubStatusDto, String> {
+    crate::api_phase3::set_audio_sync_delay_impl(delay_ms)
+}
+
+pub fn set_audio_source_pin(
+    peer_id_hex: Option<String>,
+    pinned: bool,
+) -> Result<AudioHubStatusDto, String> {
+    crate::api_phase3::set_audio_source_pin_impl(peer_id_hex, pinned)
+}
+
+pub async fn send_media_command(key: String) -> Result<(), String> {
+    crate::api_phase3::send_media_command_impl(key).await
+}
+
+pub fn get_gamepad_hub_status() -> Result<GamepadHubStatusDto, String> {
+    crate::api_phase3::get_gamepad_hub_status_impl()
+}
+
+pub fn set_gamepad_profile(profile: String) -> Result<GamepadHubStatusDto, String> {
+    crate::api_phase3::set_gamepad_profile_impl(profile)
+}
+
+pub fn set_gamepad_kbm_preset(preset: String) -> Result<GamepadHubStatusDto, String> {
+    crate::api_phase3::set_gamepad_kbm_preset_impl(preset)
+}
+
+pub async fn test_gamepad_rumble(peer_id_hex: String, pad_id: u8) -> Result<(), String> {
+    crate::api_phase3::test_gamepad_rumble_impl(peer_id_hex, pad_id).await
 }

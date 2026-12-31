@@ -9,13 +9,16 @@ publish.workspace = true
 crate-type = ["cdylib", "staticlib"]
 
 [dependencies]
+bytes.workspace = true
 cc-net.workspace = true
 cc-platform.workspace = true
 cc-protocol.workspace = true
 flutter_rust_bridge.workspace = true
 mdns-sd.workspace = true
+opus.workspace = true
 quinn.workspace = true
 rusqlite.workspace = true
+serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

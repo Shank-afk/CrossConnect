@@ -5,6 +5,7 @@
 
 import 'api_types.dart';
 import 'api_types_phase2.dart';
+import 'api_types_phase3.dart';
 import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
@@ -299,6 +300,56 @@ Future<KvmLayoutDto> saveKvmLayout({required KvmLayoutDto layout}) =>
 
 Future<void> setKvmFocus({String? targetPeerHex}) =>
     RustLib.instance.api.crateApiSetKvmFocus(targetPeerHex: targetPeerHex);
+
+Future<AudioHubStatusDto> getAudioHubStatus() =>
+    RustLib.instance.api.crateApiGetAudioHubStatus();
+
+Future<AudioHubStatusDto> setAudioOutputs({
+  required bool localEnabled,
+  required List<String> targetPeerHexes,
+}) => RustLib.instance.api.crateApiSetAudioOutputs(
+  localEnabled: localEnabled,
+  targetPeerHexes: targetPeerHexes,
+);
+
+Future<AudioHubStatusDto> setAudioPeerTrim({
+  required String peerIdHex,
+  required int trimMs,
+}) => RustLib.instance.api.crateApiSetAudioPeerTrim(
+  peerIdHex: peerIdHex,
+  trimMs: trimMs,
+);
+
+Future<AudioHubStatusDto> setAudioSyncDelay({required int delayMs}) =>
+    RustLib.instance.api.crateApiSetAudioSyncDelay(delayMs: delayMs);
+
+Future<AudioHubStatusDto> setAudioSourcePin({
+  String? peerIdHex,
+  required bool pinned,
+}) => RustLib.instance.api.crateApiSetAudioSourcePin(
+  peerIdHex: peerIdHex,
+  pinned: pinned,
+);
+
+Future<void> sendMediaCommand({required String key}) =>
+    RustLib.instance.api.crateApiSendMediaCommand(key: key);
+
+Future<GamepadHubStatusDto> getGamepadHubStatus() =>
+    RustLib.instance.api.crateApiGetGamepadHubStatus();
+
+Future<GamepadHubStatusDto> setGamepadProfile({required String profile}) =>
+    RustLib.instance.api.crateApiSetGamepadProfile(profile: profile);
+
+Future<GamepadHubStatusDto> setGamepadKbmPreset({required String preset}) =>
+    RustLib.instance.api.crateApiSetGamepadKbmPreset(preset: preset);
+
+Future<void> testGamepadRumble({
+  required String peerIdHex,
+  required int padId,
+}) => RustLib.instance.api.crateApiTestGamepadRumble(
+  peerIdHex: peerIdHex,
+  padId: padId,
+);
 
 /// Lightweight runtime health and version snapshot for the UI shell.
 class HealthStatus {

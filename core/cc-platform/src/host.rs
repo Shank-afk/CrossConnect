@@ -5,7 +5,8 @@ use std::sync::{Arc, OnceLock, RwLock};
 use zeroize::Zeroizing;
 
 use crate::traits::{
-    ClipboardBridge, InputCapture, InputInject, PermissionEntry, PermissionProbe, PermissionState,
+    AudioLoopback, AudioOutput, ClipboardBridge, GamepadInput, GamepadOutput, InputCapture,
+    InputInject, MediaKeySink, PermissionEntry, PermissionProbe, PermissionState,
     PermissionStatusSnapshot, PermissionTarget, PlatformError, PlatformResult, SecretStore,
 };
 
@@ -18,6 +19,11 @@ pub struct HostShimRegistry {
     clipboard_bridge: RwLock<Option<Arc<dyn ClipboardBridge>>>,
     input_capture: RwLock<Option<Arc<dyn InputCapture>>>,
     input_inject: RwLock<Option<Arc<dyn InputInject>>>,
+    audio_loopback: RwLock<Option<Arc<dyn AudioLoopback>>>,
+    audio_output: RwLock<Option<Arc<dyn AudioOutput>>>,
+    media_key_sink: RwLock<Option<Arc<dyn MediaKeySink>>>,
+    gamepad_input: RwLock<Option<Arc<dyn GamepadInput>>>,
+    gamepad_output: RwLock<Option<Arc<dyn GamepadOutput>>>,
 }
 
 static GLOBAL_SHIMS: OnceLock<HostShimRegistry> = OnceLock::new();
@@ -119,6 +125,93 @@ impl HostShimRegistry {
     #[must_use]
     pub fn input_inject(&self) -> Option<Arc<dyn InputInject>> {
         self.input_inject.read().ok().and_then(|g| g.clone())
+    }
+
+    /// Registers the native OS [`AudioLoopback`] backend.
+    pub fn set_audio_loopback(&self, cap: Arc<dyn AudioLoopback>) -> PlatformResult<()> {
+        *self
+            .audio_loopback
+            .write()
+            .map_err(|_| PlatformError::Unavailable("audio loopback lock poisoned".to_owned()))? =
+            Some(cap);
+        Ok(())
+    }
+    /// Returns the registered [`AudioLoopback`], if any.
+    #[must_use]
+    pub fn audio_loopback(&self) -> Option<Arc<dyn AudioLoopback>> {
+        self.audio_loopback.read().ok().and_then(|g| g.clone())
+    }
+
+    /// Registers the native OS [`AudioOutput`] backend.
+    pub fn set_audio_output(&self, out: Arc<dyn AudioOutput>) -> PlatformResult<()> {
+        *self
+            .audio_output
+            .write()
+            .map_err(|_| PlatformError::Unavailable("audio output lock poisoned".to_owned()))? =
+            Some(out);
+        Ok(())
+    }
+    /// Clears the registered native [`AudioOutput`] backend (avoids leaking Android Service refs).
+    pub fn clear_audio_output(&self) {
+        if let Ok(mut guard) = self.audio_output.write() {
+            *guard = None;
+        }
+    }
+    /// Returns the registered [`AudioOutput`], if any.
+    #[must_use]
+    pub fn audio_output(&self) -> Option<Arc<dyn AudioOutput>> {
+        self.audio_output.read().ok().and_then(|g| g.clone())
+    }
+
+    /// Registers the native OS [`MediaKeySink`] backend.
+    pub fn set_media_key_sink(&self, sink: Arc<dyn MediaKeySink>) -> PlatformResult<()> {
+        *self
+            .media_key_sink
+            .write()
+            .map_err(|_| PlatformError::Unavailable("media key lock poisoned".to_owned()))? =
+            Some(sink);
+        Ok(())
+    }
+    /// Returns the registered [`MediaKeySink`], if any.
+    #[must_use]
+    pub fn media_key_sink(&self) -> Option<Arc<dyn MediaKeySink>> {
+        self.media_key_sink.read().ok().and_then(|g| g.clone())
+    }
+
+    /// Registers the native OS [`GamepadInput`] backend.
+    pub fn set_gamepad_input(&self, input: Arc<dyn GamepadInput>) -> PlatformResult<()> {
+        *self
+            .gamepad_input
+            .write()
+            .map_err(|_| PlatformError::Unavailable("gamepad input lock poisoned".to_owned()))? =
+            Some(input);
+        Ok(())
+    }
+    /// Clears the registered native [`GamepadInput`] backend on host teardown.
+    pub fn clear_gamepad_input(&self) {
+        if let Ok(mut guard) = self.gamepad_input.write() {
+            *guard = None;
+        }
+    }
+    /// Returns the registered [`GamepadInput`], if any.
+    #[must_use]
+    pub fn gamepad_input(&self) -> Option<Arc<dyn GamepadInput>> {
+        self.gamepad_input.read().ok().and_then(|g| g.clone())
+    }
+
+    /// Registers the native OS [`GamepadOutput`] backend.
+    pub fn set_gamepad_output(&self, output: Arc<dyn GamepadOutput>) -> PlatformResult<()> {
+        *self
+            .gamepad_output
+            .write()
+            .map_err(|_| PlatformError::Unavailable("gamepad output lock poisoned".to_owned()))? =
+            Some(output);
+        Ok(())
+    }
+    /// Returns the registered [`GamepadOutput`], if any.
+    #[must_use]
+    pub fn gamepad_output(&self) -> Option<Arc<dyn GamepadOutput>> {
+        self.gamepad_output.read().ok().and_then(|g| g.clone())
     }
 }
 
