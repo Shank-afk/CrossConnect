@@ -175,6 +175,12 @@ impl Subscriber for AllowlistSubscriber {
         for (key, value) in visitor.fields {
             let _ = write!(line, " {key}={value}");
         }
+        // In debug/trace runs, report dropped static field names (never values) so
+        // missing allowlist entries are immediately visible instead of silently hidden.
+        if self.max_level.is_some_and(|max| max >= Level::DEBUG) && !visitor.dropped.is_empty() {
+            let names = sanitize_value(&visitor.dropped.join(","));
+            let _ = write!(line, " dropped_fields={names}");
+        }
         if let Some(sink) = &self.sink {
             if let Ok(mut guard) = sink.lock() {
                 guard.push(line);
@@ -193,12 +199,14 @@ impl Subscriber for AllowlistSubscriber {
 #[derive(Default)]
 struct AllowlistVisitor {
     fields: Vec<(&'static str, String)>,
+    dropped: Vec<&'static str>,
 }
 
 impl AllowlistVisitor {
     fn push_allowed(&mut self, field: &Field, raw: String) {
         let name = field.name();
         let Some(&canonical) = ALLOWED_FIELDS.iter().find(|&&allowed| allowed == name) else {
+            self.dropped.push(name);
             return;
         };
         let sanitized = if canonical == "message" || canonical == "last_err" {

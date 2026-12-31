@@ -30,12 +30,43 @@ fn drops_forbidden_fields_and_redacts_pin_key_val_grouped_and_base64() {
     assert!(line.contains("subsystem=pair"));
     assert!(line.contains("peer_id=A7F3C91E"));
     assert!(line.contains("crossconnect/1"));
+    assert!(line.contains("dropped_fields=pin,private_key,clipboard,abs_path"));
     assert!(!line.contains("482917"));
     assert!(!line.contains("482 917"));
     assert!(!line.contains("deadbeef"));
     assert!(!line.contains("AbCdEfGh"));
     assert!(!line.contains("super-secret-password"));
     assert!(!line.contains(".ssh"));
+}
+
+#[test]
+fn preserves_structured_audio_stats_without_dropped_fields() {
+    let ((), lines) = capture_logs_with_level(Level::DEBUG, || {
+        tracing::debug!(
+            subsystem = "audio",
+            event = "audio_tx_stats",
+            tx_frames = 28_600u64,
+            tx_errs = 0u64,
+            targets = 2u64,
+            pkt_bytes = 384u64,
+            rx_frames = 9_750u64,
+            write_errs = 0u64,
+            peak_i16 = 11_534u64,
+            clock_offset_ms = 3i64,
+            play_delta_ms = -2i64,
+            local_enabled = true,
+            local_delay_ms = 80u64,
+            last_err = "none",
+            "audio stats"
+        );
+    });
+    assert_eq!(lines.len(), 1);
+    let line = &lines[0];
+    assert!(line.contains("tx_frames=28600"));
+    assert!(line.contains("rx_frames=9750"));
+    assert!(line.contains("peak_i16=11534"));
+    assert!(line.contains("last_err=none"));
+    assert!(!line.contains("dropped_fields="));
 }
 
 #[test]

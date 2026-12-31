@@ -1,8 +1,6 @@
 import 'package:crossconnect_app/src/rust/api_types_phase3.dart';
 import 'package:crossconnect_app/src/state/ojd_channel.dart';
 import 'package:crossconnect_app/src/ui/widgets/status_badge.dart';
-import 'package:flutter/foundation.dart'
-    show TargetPlatform, defaultTargetPlatform;
 import 'package:material_ui/material_ui.dart';
 
 /// Low-latency gamepad bridge card showing OJD companion status, Xbox/DS4/DualSense
@@ -15,6 +13,7 @@ class GamepadHubCard extends StatelessWidget {
     required this.onSelectKbmPreset,
     required this.onTestRumble,
     this.isAndroidSender = false,
+    this.isMacHost = false,
     this.onOjdTokenUpdated,
   });
 
@@ -23,6 +22,7 @@ class GamepadHubCard extends StatelessWidget {
   final ValueChanged<String> onSelectKbmPreset;
   final void Function(String peerIdHex, int padId) onTestRumble;
   final bool isAndroidSender;
+  final bool isMacHost;
   final VoidCallback? onOjdTokenUpdated;
 
   Future<void> _showOjdTokenDialog(BuildContext context) async {
@@ -174,7 +174,7 @@ class GamepadHubCard extends StatelessWidget {
                       'as Xbox / DualShock 4 / DualSense (stored in macOS Keychain).',
                       style: textTheme.bodySmall,
                     ),
-                    if (defaultTargetPlatform == TargetPlatform.macOS) ...[
+                    if (isMacHost) ...[
                       const SizedBox(height: 10),
                       FilledButton.tonalIcon(
                         onPressed: () => _showOjdTokenDialog(context),

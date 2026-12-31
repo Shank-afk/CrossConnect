@@ -1,6 +1,4 @@
 # CrossConnect CI — Strict Automated Quality Gates
-# Note: Rust and Flutter jobs auto-activate once core/Cargo.toml and app/pubspec.yaml exist.
-# Phase 2+ TODO: add macos-latest (Swift/Xcode) and Android Gradle/R8 CI jobs once validated on GitHub Actions.
 # Note: gitleaks-action works free on public repos; private org repos may require GITLEAKS_LICENSE.
 
 name: CrossConnect Quality Gates
@@ -127,3 +125,71 @@ jobs:
             fi
           done < <(git ls-files '*.rs' '*.dart' '*.kt' '*.swift')
           exit "$status"
+      - name: Check mechanical native and UI traps
+        run: |
+          set -euo pipefail
+          fail=0
+          if [ -d app/android/app/src/main/kotlin ]; then
+            if grep -rnE --include='*.kt' 'setCallback\(\s*[^,)]+\s*\)|setOnAudioFocusChangeListener\(\s*[^,)]+\s*\)' app/android/app/src/main/kotlin | grep -v 'allow-looper-default'; then
+              echo "::error::Pass Handler(Looper.getMainLooper()) to setCallback/setOnAudioFocusChangeListener"
+              fail=1
+            fi
+          fi
+          if [ -d app/lib/src/ui ]; then
+            if grep -rnE --include='*.dart' '\bdefaultTargetPlatform\b' app/lib/src/ui | grep -v 'allow-default-target-platform'; then
+              echo "::error::Avoid defaultTargetPlatform in app/lib/src/ui/ (flutter test defaults to Android)"
+              fail=1
+            fi
+          fi
+          if [ -d core ]; then
+            while IFS= read -r rs_file; do
+              if grep -q 'try_clone(' "$rs_file" && grep -q 'set_nonblocking(true)' "$rs_file"; then
+                if ! grep -q 'allow-shared-nonblocking' "$rs_file"; then
+                  echo "::error file=$rs_file::Mixes try_clone() and set_nonblocking(true) (shared OS FD WouldBlock trap)"
+                  fail=1
+                fi
+              fi
+            done < <(find core -name '*.rs' -not -path '*/target/*' -not -name '*_tests.rs' -not -name 'tests.rs')
+          fi
+          exit "$fail"
+
+  android-kotlin:
+    name: Android Native — Kotlin Compile Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Get Flutter dependencies and generate Android config
+        working-directory: app
+        run: flutter pub get && flutter build apk --debug --config-only
+      - name: Compile Android Kotlin sources
+        working-directory: app/android
+        run: ./gradlew :app:compileDebugKotlin --no-daemon
+
+  macos-swift:
+    name: macOS Native — Swift & Xcode Build Check
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install protobuf compiler (protoc)
+        run: brew install protobuf
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Get Flutter dependencies
+        working-directory: app
+        run: flutter pub get
+      - name: Build macOS debug bundle (unsigned)
+        working-directory: app
+        run: flutter build macos --debug --no-codesign

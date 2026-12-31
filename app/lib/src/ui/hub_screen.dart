@@ -193,6 +193,7 @@ class _HubScreenState extends State<HubScreen> {
                 GamepadHubCard(
                   status: gp,
                   isAndroidSender: widget.snapshot.local.osKind == .android,
+                  isMacHost: widget.snapshot.local.osKind == .macos,
                   onSelectProfile: (p) =>
                       _runGamepad(() => widget.client.setGamepadProfile(p)),
                   onSelectKbmPreset: (p) =>
