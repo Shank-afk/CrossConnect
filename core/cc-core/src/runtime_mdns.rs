@@ -163,7 +163,7 @@ impl CoreRuntime {
         // Try auto-reconnect for every paired peer sharing this 32-bit hint
         // (mTLS certificate pinning enforces true cryptographic identity).
         if !matching_paired.is_empty()
-            && let Some(&addr) = peer.addrs.first()
+            && let Some(addr) = select_mdns_dial_addr(&peer.addrs, self.bind_ip)
         {
             for pid in &matching_paired {
                 self.maybe_auto_reconnect(*pid, addr);
@@ -224,5 +224,39 @@ impl CoreRuntime {
                 );
             }
         });
+    }
+}
+
+/// Picks a dialable address compatible with `bind_ip`, skipping unscoped IPv6 link-local addresses.
+pub(crate) fn select_mdns_dial_addr(
+    addrs: &[SocketAddr],
+    bind_ip: std::net::IpAddr,
+) -> Option<SocketAddr> {
+    if bind_ip.is_ipv4() {
+        return addrs.iter().copied().find(SocketAddr::is_ipv4);
+    }
+    addrs.iter().copied().find(|addr| match addr {
+        SocketAddr::V4(_) => true,
+        SocketAddr::V6(v6) => !v6.ip().is_unicast_link_local() || v6.scope_id() != 0,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::select_mdns_dial_addr;
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
+
+    #[test]
+    fn skips_unscoped_link_local_ipv6_for_ipv4_bind() {
+        let ll = SocketAddr::V6(SocketAddrV6::new(
+            Ipv6Addr::new(0xfe80, 0, 0, 0, 0xc0da, 0x7aff, 0xfe31, 0x56a9),
+            48900,
+            0,
+            0,
+        ));
+        let v4 = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 8)), 48900);
+        let bind_v4 = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
+        assert_eq!(select_mdns_dial_addr(&[ll], bind_v4), None);
+        assert_eq!(select_mdns_dial_addr(&[ll, v4], bind_v4), Some(v4));
     }
 }

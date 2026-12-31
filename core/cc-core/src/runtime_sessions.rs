@@ -10,6 +10,7 @@ use cc_protocol::identity::PeerId;
 use cc_protocol::state::MeshSessionEvent;
 use cc_protocol::wire::StreamKind;
 use tokio::sync::watch;
+use tracing::info;
 
 use crate::ffi_bridge::notify_host_status_changed;
 use crate::runtime::CoreRuntime;
@@ -151,6 +152,7 @@ impl CoreRuntime {
                                             None,
                                         );
                                         rt.register_live_conn(conn.clone());
+                                        info!(subsystem = "quic", event = "peer_accepted", peer_id = %peer_id.short_hex(), "accepted authenticated peer connection");
                                         true
                                     }
                                 };
@@ -256,6 +258,7 @@ impl CoreRuntime {
         };
         if transitioned_offline {
             self.on_unique_peer_disconnected();
+            self.wake_auto_reconnect();
         }
     }
 
@@ -274,7 +277,6 @@ impl CoreRuntime {
     pub(crate) fn get_live_conn_public(&self, peer_id: PeerId) -> Option<NetPeerConn> {
         self.get_live_conn(peer_id)
     }
-
     /// Returns `true` if `peer_id` still has another open connection besides `excluded_stable_id`.
     pub(crate) fn has_other_live_conn(&self, peer_id: PeerId, excluded_stable_id: usize) -> bool {
         let Ok(mut map) = self.active_peers.lock() else {

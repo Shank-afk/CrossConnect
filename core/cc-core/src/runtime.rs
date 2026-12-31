@@ -1,4 +1,4 @@
-//! Global `cc-core` runtime orchestrator (owned by Kotlin FGS on Android or Swift app on macOS).
+//! Global `cc-core` runtime (Kotlin FGS on Android, Swift app on macOS).
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -13,7 +13,7 @@ use cc_net::transport::{AppTransport, configured_quic_port};
 use cc_protocol::identity::PeerId;
 use cc_protocol::state::{MeshSessionState, MeshSessionTracker};
 use tokio::runtime::Runtime as TokioRuntime;
-use tokio::sync::{Mutex as AsyncMutex, broadcast, watch};
+use tokio::sync::{Mutex as AsyncMutex, Notify, broadcast, watch};
 use tracing::{info, warn};
 
 use crate::api_types::{NearbyPeerDto, PeerSummaryDto, RuntimeSnapshotDto};
@@ -36,20 +36,14 @@ pub(crate) const SETTING_ONBOARDING_DONE: &str = "onboarding_completed";
 /// Configuration for creating a [`CoreRuntime`].
 #[derive(Debug, Clone)]
 pub struct RuntimeConfig {
-    /// Default data directory when `CROSSCONNECT_DATA_DIR` is unset.
     pub data_dir: String,
-    /// Fallback friendly device name before user edits it.
     pub default_display_name: String,
-    /// Bind IP (defaults to `0.0.0.0`; loopback in unit tests).
     pub bind_ip: IpAddr,
-    /// Preferred UDP port (`None` reads `CC_QUIC_PORT` / default `48900`).
     pub preferred_port: Option<u16>,
-    /// Whether to start LAN mDNS advertising/browsing (disabled in loopback tests).
     pub enable_mdns: bool,
 }
 
-/// Orchestrates SQLite trust store, `AppTransport`, `PairingEndpoint`, mDNS,
-/// Mesh Session tracking, 21-day retention pruning, and control-plane UI events.
+/// Runtime orchestrating SQLite, `AppTransport`, pairing, mDNS, sessions, and events.
 pub struct CoreRuntime {
     pub(crate) tokio_handle: tokio::runtime::Handle,
     tokio_rt: StdMutex<Option<TokioRuntime>>,
@@ -66,6 +60,7 @@ pub struct CoreRuntime {
     pub(crate) session_tracker: StdMutex<MeshSessionTracker>,
     pub(crate) nearby_peers: StdMutex<HashMap<String, NearbyPeerDto>>,
     pub(crate) last_reconnect_attempt: StdMutex<HashMap<PeerId, Instant>>,
+    pub(crate) reconnect_wake: Notify,
     pub(crate) mdns_adv_tx: StdMutex<Option<mpsc::Sender<MdnsAdvertisement>>>,
     pub(crate) mdns_thread: StdMutex<Option<std::thread::JoinHandle<()>>>,
     pub(crate) discovery_warning: RwLock<Option<String>>,
@@ -171,7 +166,7 @@ impl CoreRuntime {
             }
         };
 
-        // Run 21-day retention pruning at startup after closing stale open sessions.
+        // 21-day retention pruning after closing stale open sessions.
         if let Ok(report) = store.prune_expired(startup_now) {
             info!(
                 subsystem = "history",
@@ -235,6 +230,7 @@ impl CoreRuntime {
             session_tracker: StdMutex::new(initial_tracker),
             nearby_peers: StdMutex::new(HashMap::new()),
             last_reconnect_attempt: StdMutex::new(HashMap::new()),
+            reconnect_wake: Notify::new(),
             mdns_adv_tx: StdMutex::new(None),
             mdns_thread: StdMutex::new(None),
             discovery_warning: RwLock::new(None),
@@ -322,9 +318,8 @@ impl CoreRuntime {
     /// Returns whether any peers are paired or currently online.
     #[must_use]
     pub fn has_paired_or_active_peers(&self) -> bool {
-        let has_paired = self.store.list_peers().is_ok_and(|p| !p.is_empty());
-        let has_active = self.active_peers.lock().is_ok_and(|m| !m.is_empty());
-        has_paired || has_active
+        self.store.list_peers().is_ok_and(|p| !p.is_empty())
+            || self.active_peers.lock().is_ok_and(|m| !m.is_empty())
     }
 
     /// Exposes the underlying [`Store`] for integration tests.

@@ -26,9 +26,7 @@ use crate::runtime_pairing_init::{
 };
 use crate::store::{Store, now_unix_ms};
 
-/// Hard ceiling on concurrently accepted `crossconnect-pair/1` tasks.
-///
-/// Mitigates DoS saturation from attackers forcing `500 ms` `ERROR_FLUSH_TIMEOUT` waits.
+/// Max concurrent `crossconnect-pair/1` tasks (mitigates DoS flush saturation).
 pub const MAX_CONCURRENT_PAIR_TASKS: usize = 4;
 
 /// Maximum time the responder/initiator waits for the local user to tap Confirm.
@@ -80,8 +78,8 @@ impl PairingState {
     }
 
     pub(crate) fn abort_initiators(&mut self) {
-        for (_, handle) in self.initiator_tasks.drain() {
-            handle.abort();
+        for (_, h) in self.initiator_tasks.drain() {
+            h.abort();
         }
     }
 
@@ -101,10 +99,10 @@ impl PairingState {
 }
 
 pub(crate) fn new_request_id() -> String {
-    match csprng_bytes::<8>() {
-        Ok(bytes) => bytes.iter().map(|b| format!("{b:02x}")).collect(),
-        Err(_) => format!("req-{}", now_unix_ms()),
-    }
+    csprng_bytes::<8>().map_or_else(
+        |_| format!("req-{}", now_unix_ms()),
+        |bytes| bytes.iter().map(|b| format!("{b:02x}")).collect(),
+    )
 }
 
 pub(crate) type OnPairedCallback =
@@ -118,6 +116,20 @@ pub(crate) struct PairingHostContext {
     pub(crate) on_paired: OnPairedCallback,
     pub(crate) on_pair_window: Arc<dyn Fn(bool, u16) + Send + Sync>,
     pub(crate) on_changed: Arc<dyn Fn() + Send + Sync>,
+}
+
+fn activate_pair_endpoint(
+    guard: &mut PairingState,
+    ep: Arc<PairingEndpoint>,
+    kind: ActivePairKind,
+    quic_port: u16,
+    ctx: PairingHostContext,
+) {
+    guard.endpoint = Some(ep.clone());
+    guard.active_kind = Some(kind);
+    (ctx.on_pair_window)(true, quic_port);
+    let sem = guard.semaphore.clone();
+    guard.accept_task = Some(tokio::spawn(run_pair_accept_loop(ep, kind, sem, ctx)));
 }
 
 pub(crate) async fn open_qr_session(
@@ -147,18 +159,7 @@ pub(crate) async fn open_qr_session(
             guard.last_error = Some((code, msg.clone()));
             msg
         })?;
-
-    guard.endpoint = Some(ep.clone());
-    guard.active_kind = Some(ActivePairKind::Qr);
-    (ctx.on_pair_window)(true, quic_port);
-    let sem = guard.semaphore.clone();
-    guard.accept_task = Some(tokio::spawn(run_pair_accept_loop(
-        ep,
-        ActivePairKind::Qr,
-        sem,
-        ctx,
-    )));
-
+    activate_pair_endpoint(&mut guard, ep, ActivePairKind::Qr, quic_port, ctx);
     Ok(QrOfferDto {
         uri: offer.uri,
         expires_in_secs: u32::try_from(QR_TTL_MS / 1_000).unwrap_or(120),
@@ -201,17 +202,7 @@ pub(crate) async fn open_pin_session(
         }
     };
     let addrs = candidate_addrs_for_bind(bind_ip);
-    guard.endpoint = Some(ep.clone());
-    guard.active_kind = Some(ActivePairKind::Pin);
-    (ctx.on_pair_window)(true, quic_port);
-    let sem = guard.semaphore.clone();
-    guard.accept_task = Some(tokio::spawn(run_pair_accept_loop(
-        ep,
-        ActivePairKind::Pin,
-        sem,
-        ctx,
-    )));
-
+    activate_pair_endpoint(&mut guard, ep, ActivePairKind::Pin, quic_port, ctx);
     Ok(PinOfferDto {
         pin_grouped: format_pin_grouped(pin.as_str()),
         expires_in_secs: u32::try_from(PIN_TTL_MS / 1_000).unwrap_or(90),
@@ -229,8 +220,17 @@ async fn run_pair_accept_loop(
     ctx: PairingHostContext,
 ) {
     loop {
-        let Ok(conn) = ep.accept_incoming().await else {
-            break;
+        let conn = match ep.accept_incoming().await {
+            Ok(conn) => conn,
+            Err(cc_net::NetError::Closed) => break,
+            Err(err) => {
+                warn!(
+                    subsystem = "pair",
+                    event = "pair_handshake_failed",
+                    "pairing TLS handshake failed: {err}"
+                );
+                continue;
+            }
         };
         let Ok(permit) = semaphore.clone().try_acquire_owned() else {
             warn!(

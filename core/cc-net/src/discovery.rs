@@ -69,8 +69,49 @@ pub struct DiscoveredPeer {
     pub addrs: Vec<SocketAddr>,
 }
 
+/// Returns `true` for virtual/tunnel interfaces that should not be advertised in LAN QR offers.
+#[must_use]
+fn is_virtual_interface_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    const SKIP_PREFIXES: &[&str] = &[
+        "awdl",
+        "llw",
+        "utun",
+        "tun",
+        "tap",
+        "ppp",
+        "wg",
+        "tailscale",
+        "zt",
+        "vmnet",
+        "veth",
+        "docker",
+        "bridge",
+    ];
+    SKIP_PREFIXES.iter().any(|p| lower.starts_with(p))
+}
+
+/// Sort key preferring RFC 1918 private LAN IPv4 addresses (`192.168.*`, `10.*`, `172.16-31.*`).
+const fn advertise_ip_rank(ip: IpAddr) -> u8 {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, _, _] = v4.octets();
+            if a == 192 && b == 168 {
+                0
+            } else if a == 10 {
+                1
+            } else if a == 172 && b >= 16 && b <= 31 {
+                2
+            } else {
+                3
+            }
+        }
+        IpAddr::V6(_) => 4,
+    }
+}
+
 /// Enumerates active non-loopback, non-link-local IPv4 and IPv6 interface addresses
-/// using OS `if-addrs` (covers LAN, Wi-Fi Hotspot, and USB tethering subnets).
+/// using OS `if-addrs`, skipping virtual/VPN tunnels and ranking private LAN IPv4 first.
 #[must_use]
 pub fn local_interface_ips() -> Vec<IpAddr> {
     let mut out = Vec::new();
@@ -78,10 +119,7 @@ pub fn local_interface_ips() -> Vec<IpAddr> {
         return out;
     };
     for iface in ifaces {
-        if !iface.is_oper_up() || iface.is_loopback() {
-            continue;
-        }
-        if iface.name.starts_with("awdl") || iface.name.starts_with("llw") {
+        if !iface.is_oper_up() || iface.is_loopback() || is_virtual_interface_name(&iface.name) {
             continue;
         }
         let ip = iface.addr.ip();
@@ -94,6 +132,7 @@ pub fn local_interface_ips() -> Vec<IpAddr> {
             out.push(ip);
         }
     }
+    out.sort_by_key(|&ip| advertise_ip_rank(ip));
     out
 }
 
@@ -341,3 +380,7 @@ fn parse_os_kind(raw: &str) -> OsKind {
         _ => OsKind::Unspecified,
     }
 }
+
+#[cfg(test)]
+#[path = "discovery_tests.rs"]
+mod tests;

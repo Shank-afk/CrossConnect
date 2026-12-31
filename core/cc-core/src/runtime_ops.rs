@@ -175,9 +175,9 @@ impl CoreRuntime {
         Ok(self.local_device_dto())
     }
 
-    /// Triggers an immediate snapshot broadcast after UI requests discovery refresh.
+    /// Triggers an immediate snapshot broadcast and reconnect wakeup after discovery refresh.
     pub fn refresh_discovery(self: &Arc<Self>) {
-        self.trigger_saved_reconnect_once();
+        self.wake_auto_reconnect();
         self.notify_changed();
     }
 

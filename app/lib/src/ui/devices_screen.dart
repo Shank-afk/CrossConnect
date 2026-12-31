@@ -118,13 +118,12 @@ class _DevicesScreenState extends State<DevicesScreen> {
     } catch (err) {
       if (mounted) {
         _failedReconnectPeerHex = peer.peerIdHex;
-        final controller = ScaffoldMessenger.of(context).showSnackBar(
+        final messenger = ScaffoldMessenger.of(context);
+        messenger.clearSnackBars();
+        final controller = messenger.showSnackBar(
           SnackBar(
+            duration: const Duration(seconds: 4),
             content: Text('Reconnect failed: $err'),
-            action: SnackBarAction(
-              label: 'Add by IP',
-              onPressed: _showAddByIpDialog,
-            ),
           ),
         );
         _reconnectSnackBar = controller;

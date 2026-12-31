@@ -34,6 +34,7 @@ class CrossConnectService : Service() {
     private val listeners = CopyOnWriteArraySet<LifecycleListener>()
 
     private var multicastLock: WifiManager.MulticastLock? = null
+    private var networkMonitor: CcNetworkMonitor? = null
     private var clipboard: CcClipboard? = null
     @Volatile private var coreStarted = false
     @Volatile private var startQueued = false
@@ -102,6 +103,10 @@ class CrossConnectService : Service() {
 
         foregroundActive = true
         acquireMulticastLock()
+        val monitor = networkMonitor ?: CcNetworkMonitor(this) {
+            if (coreStarted && !stopping) runCatching { nativeOnNetworkChanged() }
+        }.also { networkMonitor = it }
+        monitor.start()
         val cb = clipboard ?: CcClipboard(applicationContext).also { clipboard = it }
         cb.startScreenshotObserver()
         runCatching { nativeRegisterClipboardBridge(cb) }
@@ -115,6 +120,8 @@ class CrossConnectService : Service() {
         if (serviceRef?.get() === this) {
             serviceRef = null
         }
+        networkMonitor?.stop()
+        networkMonitor = null
         clipboard?.stopScreenshotObserver()
         clipboard = null
         releaseMulticastLock()
@@ -187,8 +194,8 @@ class CrossConnectService : Service() {
     }
 
     private fun shutdownCore(onlyIfStopping: Boolean = false) {
-        clipboard?.stopScreenshotObserver()
-        clipboard = null
+        networkMonitor?.stop(); networkMonitor = null
+        clipboard?.stopScreenshotObserver(); clipboard = null
         releaseMulticastLock()
         val shouldStop = synchronized(coreLock) {
             if (!coreStarted || (onlyIfStopping && !stopping)) {
@@ -207,8 +214,8 @@ class CrossConnectService : Service() {
         }
     }
     private fun shutdownCoreAndStop() {
-        clipboard?.stopScreenshotObserver()
-        clipboard = null
+        networkMonitor?.stop(); networkMonitor = null
+        clipboard?.stopScreenshotObserver(); clipboard = null
         releaseMulticastLock()
         try {
             lifecycleExecutor.execute {
@@ -278,18 +285,9 @@ class CrossConnectService : Service() {
         }
     }
 
-    private fun acquireMulticastLock() {
-        multicastLock = CcMulticastLock.acquire(this, multicastLock)
-    }
-
-    private fun releaseMulticastLock() {
-        CcMulticastLock.release(multicastLock)
-        multicastLock = null
-    }
-
-    fun triggerReadClipboardNow() {
-        clipboard?.readAndPushOnFocus()
-    }
+    private fun acquireMulticastLock() { multicastLock = CcMulticastLock.acquire(this, multicastLock) }
+    private fun releaseMulticastLock() { CcMulticastLock.release(multicastLock); multicastLock = null }
+    fun triggerReadClipboardNow() { clipboard?.readAndPushOnFocus() }
 
     companion object {
         private const val TAG = "CrossConnectService"
@@ -387,5 +385,8 @@ class CrossConnectService : Service() {
 
         @JvmStatic
         private external fun nativeTriggerLocalPanic()
+
+        @JvmStatic
+        private external fun nativeOnNetworkChanged()
     }
 }

@@ -18,17 +18,22 @@ use crate::runtime_addr::parse_manual_socket_addr;
 
 const KEY_PREFIX: &str = "peer_last_addr:";
 const IDLE_CHECK_INTERVAL: Duration = Duration::from_secs(8);
-const RECONNECT_DIAL_TIMEOUT: Duration = Duration::from_secs(6);
+const RECONNECT_DIAL_TIMEOUT: Duration = Duration::from_secs(4);
 const RECONNECT_DEBOUNCE: Duration = Duration::from_secs(3);
 
 fn setting_key(peer_id: PeerId) -> String {
     format!("{KEY_PREFIX}{}", peer_id.to_hex())
 }
 
-async fn wait_or_shutdown(shutdown_rx: &mut watch::Receiver<bool>, delay: Duration) -> bool {
+async fn wait_or_wake(
+    shutdown_rx: &mut watch::Receiver<bool>,
+    wake: &tokio::sync::Notify,
+    delay: Duration,
+) -> (bool, bool) {
     tokio::select! {
-        changed = shutdown_rx.changed() => !(changed.is_err() || *shutdown_rx.borrow()),
-        () = tokio::time::sleep(delay) => true,
+        changed = shutdown_rx.changed() => (!(changed.is_err() || *shutdown_rx.borrow()), false),
+        () = wake.notified() => (true, true),
+        () = tokio::time::sleep(delay) => (true, false),
     }
 }
 
@@ -132,19 +137,24 @@ impl CoreRuntime {
                     backoff.reset();
                     IDLE_CHECK_INTERVAL
                 };
-                if !wait_or_shutdown(&mut shutdown_rx, delay).await {
+                let (keep_going, woken) =
+                    wait_or_wake(&mut shutdown_rx, &rt.reconnect_wake, delay).await;
+                if !keep_going {
                     return;
+                }
+                if woken {
+                    backoff.reset();
                 }
             }
         });
     }
 
-    /// Triggers one background pass dialing offline paired peers with saved addresses.
-    pub(crate) fn trigger_saved_reconnect_once(self: &Arc<Self>) {
-        let rt = self.clone();
-        self.tokio_handle.spawn(async move {
-            let _ = rt.attempt_saved_reconnects().await;
-        });
+    /// Clears debounce state, resets backoff, and wakes the reconnect loop immediately.
+    pub fn wake_auto_reconnect(&self) {
+        if let Ok(mut map) = self.last_reconnect_attempt.lock() {
+            map.clear();
+        }
+        self.reconnect_wake.notify_one();
     }
 
     async fn attempt_saved_reconnects(self: &Arc<Self>) -> bool {
