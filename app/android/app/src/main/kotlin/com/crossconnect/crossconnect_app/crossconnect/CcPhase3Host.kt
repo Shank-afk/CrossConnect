@@ -16,6 +16,7 @@ internal class CcPhase3Host(
     private val isStopping: () -> Boolean,
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val stopLock = Any()
 
     val audioHub = CcAudioHub(
         context = context,
@@ -39,8 +40,8 @@ internal class CcPhase3Host(
             .onFailure { Log.w(TAG, "registerPhase3Native failed: ${it.javaClass.simpleName}") }
     }
 
-    fun stop() {
-        audioHub.stop()
+    fun stop(joinAudio: Boolean = true) = synchronized(stopLock) {
+        audioHub.stop(joinWriter = joinAudio)
         gamepadHub.stop()
         runCatching { CrossConnectService.unregisterPhase3Native() }
             .onFailure { Log.w(TAG, "unregisterPhase3Native failed: ${it.javaClass.simpleName}") }

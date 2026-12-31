@@ -133,14 +133,19 @@ impl CoreRuntime {
             self.clear_last_peer_addr(peer_id);
             self.remove_all_live_conns(peer_id);
             self.gamepad_router.set_peer_authorized(peer_id, false);
-            if self.audio_router.on_peer_disconnected(peer_id) {
-                crate::audio_ctrl::stop_loopback_if_present();
-            }
-            self.gamepad_router.on_peer_disconnected(peer_id);
+            self.clear_peer_peripheral_state(peer_id);
         }
         self.notify_changed();
         notify_host_status_changed();
         Ok(())
+    }
+
+    /// Clears audio targets/playback and gamepad state/fallback keys for one peer.
+    pub(crate) fn clear_peer_peripheral_state(&self, peer_id: PeerId) {
+        if self.audio_router.on_peer_disconnected(peer_id) {
+            crate::audio_ctrl::stop_loopback_if_present();
+        }
+        self.gamepad_router.on_peer_disconnected(peer_id);
     }
 
     /// Rotates the stored Ed25519 seed and matching `cert_der` atomically, revoking old peers.

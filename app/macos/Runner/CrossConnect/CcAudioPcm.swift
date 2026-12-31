@@ -3,9 +3,72 @@ import CoreMedia
 import Foundation
 import ScreenCaptureKit
 
-/// Pure PCM extraction, 48 kHz resampling, and `ScreenCaptureKit` audio fallback
-/// helpers split from `CcAudioTap.swift` to keep modules concise.
+/// Pure PCM extraction, phase-continuous 48 kHz resampling, and `ScreenCaptureKit` fallback helpers.
 enum CcAudioPcm {
+  /// Carries fractional phase and previous frame across calls for click-free resampling.
+  struct ResamplerState {
+    var phase: Double = 0.0
+    var prevL: Float = 0.0
+    var prevR: Float = 0.0
+    var hasPrev = false
+
+    mutating func reset() {
+      phase = 0.0
+      prevL = 0.0
+      prevR = 0.0
+      hasPrev = false
+    }
+  }
+
+  /// Writes interleaved stereo float samples into pre-allocated `ring` without heap allocation.
+  /// Returns number of stereo float values (`frames * 2`) extracted.
+  @discardableResult
+  static func extractStereoFloatsInto(
+    ring: UnsafeMutablePointer<Float>,
+    capacity: Int,
+    writeHead: inout Int,
+    abl: UnsafeMutableAudioBufferListPointer,
+    isFloat: Bool,
+    isSignedInt: Bool,
+    bits: UInt32,
+    nonInterleaved: Bool,
+    channels: Int
+  ) -> Int {
+    let ch = max(1, channels)
+    var written = 0
+    if isFloat && bits == 32 {
+      if nonInterleaved && abl.count >= 2,
+         let lPtr = abl[0].mData?.assumingMemoryBound(to: Float.self),
+         let rPtr = abl[1].mData?.assumingMemoryBound(to: Float.self) {
+        let frames = Int(abl[0].mDataByteSize) / MemoryLayout<Float>.size
+        for i in 0..<frames {
+          ring[writeHead] = lPtr[i]; writeHead = (writeHead + 1) % capacity
+          ring[writeHead] = rPtr[i]; writeHead = (writeHead + 1) % capacity
+        }
+        written = frames * 2
+      } else if let ptr = abl[0].mData?.assumingMemoryBound(to: Float.self) {
+        let frames = (Int(abl[0].mDataByteSize) / MemoryLayout<Float>.size) / ch
+        for f in 0..<frames {
+          let l = ptr[f * ch]
+          let r = ch >= 2 ? ptr[f * ch + 1] : l
+          ring[writeHead] = l; writeHead = (writeHead + 1) % capacity
+          ring[writeHead] = r; writeHead = (writeHead + 1) % capacity
+        }
+        written = frames * 2
+      }
+    } else if isSignedInt && bits == 16, let ptr = abl[0].mData?.assumingMemoryBound(to: Int16.self) {
+      let frames = (Int(abl[0].mDataByteSize) / MemoryLayout<Int16>.size) / ch
+      for f in 0..<frames {
+        let l = Float(ptr[f * ch]) / 32768.0
+        let r = ch >= 2 ? Float(ptr[f * ch + 1]) / 32768.0 : l
+        ring[writeHead] = l; writeHead = (writeHead + 1) % capacity
+        ring[writeHead] = r; writeHead = (writeHead + 1) % capacity
+      }
+      written = frames * 2
+    }
+    return written
+  }
+
   static func extractStereoFloats(
     abl: UnsafeMutableAudioBufferListPointer,
     isFloat: Bool,
@@ -15,66 +78,78 @@ enum CcAudioPcm {
     channels: Int
   ) -> [Float] {
     let ch = max(1, channels)
-    var out: [Float] = []
-    if isFloat && bits == 32 {
-      if nonInterleaved && abl.count >= 2,
-         let lPtr = abl[0].mData?.assumingMemoryBound(to: Float.self),
-         let rPtr = abl[1].mData?.assumingMemoryBound(to: Float.self) {
-        let frames = Int(abl[0].mDataByteSize) / MemoryLayout<Float>.size
-        out.reserveCapacity(frames * 2)
-        for i in 0..<frames { out.append(lPtr[i]); out.append(rPtr[i]) }
-      } else if let ptr = abl[0].mData?.assumingMemoryBound(to: Float.self) {
-        let frames = (Int(abl[0].mDataByteSize) / MemoryLayout<Float>.size) / ch
-        out.reserveCapacity(frames * 2)
-        for f in 0..<frames {
-          let l = ptr[f * ch]
-          out.append(l)
-          out.append(ch >= 2 ? ptr[f * ch + 1] : l)
-        }
-      }
-    } else if isSignedInt && bits == 16, let ptr = abl[0].mData?.assumingMemoryBound(to: Int16.self) {
-      let frames = (Int(abl[0].mDataByteSize) / MemoryLayout<Int16>.size) / ch
-      out.reserveCapacity(frames * 2)
-      for f in 0..<frames {
-        let l = Float(ptr[f * ch]) / 32768.0
-        out.append(l)
-        out.append(ch >= 2 ? Float(ptr[f * ch + 1]) / 32768.0 : l)
-      }
+    let estFrames = isFloat && bits == 32
+      ? (nonInterleaved ? Int(abl[0].mDataByteSize) / MemoryLayout<Float>.size : (Int(abl[0].mDataByteSize) / MemoryLayout<Float>.size) / ch)
+      : (Int(abl[0].mDataByteSize) / MemoryLayout<Int16>.size) / ch
+    guard estFrames > 0 else { return [] }
+    var out = [Float](repeating: 0, count: estFrames * 2)
+    var head = 0
+    out.withUnsafeMutableBufferPointer { buf in
+      guard let base = buf.baseAddress else { return }
+      _ = extractStereoFloatsInto(
+        ring: base, capacity: buf.count, writeHead: &head,
+        abl: abl, isFloat: isFloat, isSignedInt: isSignedInt,
+        bits: bits, nonInterleaved: nonInterleaved, channels: channels
+      )
     }
     return out
   }
 
-  static func resampleStereoTo48k(_ input: [Float], fromRate: Double) -> [Float] {
+  static func resampleStereoTo48k(
+    _ input: [Float],
+    fromRate: Double,
+    state: inout ResamplerState
+  ) -> [Float] {
     let target = 48_000.0
-    if abs(fromRate - target) < 1.0 || fromRate <= 0 { return input }
-    let inFrames = input.count / 2
-    guard inFrames >= 2 else { return input }
-    let outFrames = max(1, Int((Double(inFrames) * target / fromRate).rounded()))
-    var out = [Float](repeating: 0, count: outFrames * 2)
-    let ratio = Double(inFrames - 1) / Double(max(1, outFrames - 1))
-    for i in 0..<outFrames {
-      let pos = Double(i) * ratio
-      let idx = Int(pos)
-      let frac = Float(pos - Double(idx))
-      let nxt = min(inFrames - 1, idx + 1)
-      out[i * 2] = input[idx * 2] * (1 - frac) + input[nxt * 2] * frac
-      out[i * 2 + 1] = input[idx * 2 + 1] * (1 - frac) + input[nxt * 2 + 1] * frac
+    if abs(fromRate - target) < 1.0 || fromRate <= 0 {
+      state.reset()
+      return input
     }
+    let inFrames = input.count / 2
+    guard inFrames >= 1 else { return [] }
+    let step = fromRate / target
+    var pos = state.phase
+    var out: [Float] = []
+    out.reserveCapacity(Int((Double(inFrames) / step).rounded(.up)) * 2 + 2)
+    while pos < Double(inFrames) {
+      let idx = Int(floor(pos))
+      let frac = Float(pos - Double(idx))
+      let l0: Float
+      let r0: Float
+      if idx < 0 || (idx == 0 && pos < 0) {
+        l0 = state.hasPrev ? state.prevL : input[0]
+        r0 = state.hasPrev ? state.prevR : input[1]
+      } else {
+        let clamped = min(inFrames - 1, idx)
+        l0 = input[clamped * 2]
+        r0 = input[clamped * 2 + 1]
+      }
+      let nextIdx = min(inFrames - 1, idx + 1)
+      let l1 = input[max(0, nextIdx) * 2]
+      let r1 = input[max(0, nextIdx) * 2 + 1]
+      out.append(l0 * (1 - frac) + l1 * frac)
+      out.append(r0 * (1 - frac) + r1 * frac)
+      pos += step
+    }
+    state.phase = pos - Double(inFrames)
+    state.prevL = input[(inFrames - 1) * 2]
+    state.prevR = input[(inFrames - 1) * 2 + 1]
+    state.hasPrev = true
     return out
   }
 
-  static func toI16WithPeak(_ stereo: [Float]) -> (Data, Int, Int16) {
-    var peak: Int16 = 0
-    let pcm = stereo.map { s -> Int16 in
-      let v = Int16(max(-1.0, min(1.0, s)) * 32767.0)
-      let mag = v == Int16.min ? Int16.max : abs(v)
-      if mag > peak { peak = mag }
-      return v
+  static func toI16(_ stereo: [Float]) -> Data {
+    var pcm = [Int16](repeating: 0, count: stereo.count)
+    for i in 0..<stereo.count {
+      pcm[i] = Int16(max(-1.0, min(1.0, stereo[i])) * 32767.0)
     }
-    return (pcm.withUnsafeBytes { Data($0) }, pcm.count / 2, peak)
+    return pcm.withUnsafeBytes { Data($0) }
   }
 
-  static func decodeSampleBuffer(_ sampleBuffer: CMSampleBuffer) -> (Data, Int, Int16)? {
+  static func decodeSampleBuffer(
+    _ sampleBuffer: CMSampleBuffer,
+    resampler: inout ResamplerState
+  ) -> Data? {
     guard let fmt = CMSampleBufferGetFormatDescription(sampleBuffer),
           let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(fmt)?.pointee else {
       return nil
@@ -103,7 +178,7 @@ enum CcAudioPcm {
       channels: Int(asbd.mChannelsPerFrame)
     )
     guard !stereo.isEmpty else { return nil }
-    return toI16WithPeak(resampleStereoTo48k(stereo, fromRate: asbd.mSampleRate))
+    return toI16(resampleStereoTo48k(stereo, fromRate: asbd.mSampleRate, state: &resampler))
   }
 }
 

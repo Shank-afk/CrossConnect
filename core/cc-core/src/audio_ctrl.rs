@@ -41,10 +41,24 @@ pub(crate) fn apply_audio_outputs(
     local_output_enabled: bool,
     targets: HashSet<PeerId>,
 ) -> Result<(), String> {
+    let prev_targets = rt.audio_router.snapshot().selected_targets;
     let (should_stream, local_enabled, local_delay_ms) = rt
         .audio_router
         .set_outputs(local_output_enabled, targets.clone());
     update_loopback_state(rt, should_stream, local_enabled, local_delay_ms)?;
+    let snap = rt.audio_router.snapshot();
+    // Notify removed targets immediately so Android stops AudioTrack and drops FGS 0x12.
+    for old_pid in prev_targets {
+        if !targets.contains(&old_pid)
+            && let Some(conn) = rt.get_live_conn_public(old_pid)
+        {
+            let msg = build_sync_config_msg(&snap, old_pid);
+            let handle = rt.tokio_handle.clone();
+            handle.spawn(async move {
+                let _ = send_control_msg(&conn, &msg).await;
+            });
+        }
+    }
     if should_stream {
         for pid in targets {
             if let Some(conn) = rt.get_live_conn_public(pid) {
@@ -213,7 +227,7 @@ pub(crate) async fn send_control_msg(
     Ok(())
 }
 
-/// Executes one NTP-style 4-timestamp `Ping`/`Pong` exchange over `CONTROL`.
+/// Executes one NTP-style 3-timestamp `Ping`/`Pong` exchange (`t3 == t2`) over `CONTROL`.
 pub(crate) async fn sync_clock_once(
     rt: &Arc<CoreRuntime>,
     conn: &PeerConnection,
@@ -276,11 +290,56 @@ pub(crate) fn spawn_clock_sync_if_needed(rt: Arc<CoreRuntime>, conn: PeerConnect
                 break;
             }
             if let Err(err) = sync_clock_once(&rt, &conn).await {
-                warn!(subsystem = "audio", event = "clock_sync_failed", "{err}");
+                let pid_short = peer_id.short_hex();
+                warn!(
+                    subsystem = "audio",
+                    event = "clock_sync_failed",
+                    peer_id = pid_short.as_str(),
+                    "{err}"
+                );
             }
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
         rt.audio_router.clear_clock_sync_active(peer_id);
+    });
+}
+
+/// Stops RX audio playback if no packet arrives for `2.5 s` (handles dropped stop messages).
+pub(crate) fn spawn_rx_idle_watchdog() {
+    let Some(rt) = crate::runtime::global_runtime() else {
+        return;
+    };
+    let should_spawn = rt.audio_router.inner.lock().is_ok_and(|mut g| {
+        if g.rx_idle_watchdog_active {
+            false
+        } else {
+            g.rx_idle_watchdog_active = true;
+            true
+        }
+    });
+    if !should_spawn {
+        return;
+    }
+    let handle = rt.tokio_handle.clone();
+    handle.spawn(async move {
+        const RX_IDLE_STOP_US: u64 = 2_500_000;
+        loop {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let stopped = rt
+                .audio_router
+                .stop_if_rx_idle(now_unix_us(), RX_IDLE_STOP_US);
+            if stopped {
+                rt.notify_changed();
+                break;
+            }
+            let still_playing = rt.audio_router.inner.lock().is_ok_and(|g| g.playing_rx);
+            if !still_playing {
+                break;
+            }
+        }
+        if let Ok(mut g) = rt.audio_router.inner.lock() {
+            g.rx_idle_watchdog_active = false;
+        }
     });
 }
 

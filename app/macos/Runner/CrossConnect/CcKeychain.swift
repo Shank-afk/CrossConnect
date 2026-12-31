@@ -109,6 +109,45 @@ final class CcKeychain {
 
   /// Removes the stored identity seed. Returns `0` on success (or if already absent).
   func deleteSeed() -> Int32 {
+    return deleteData(service: service, account: account)
+  }
+
+  /// Shared Keychain generic-password helpers (reused by `CcOjdAuth` to avoid duplication).
+  func saveData(service: String, account: String, data: Data) -> OSStatus {
+    let match: [String: Any] = [
+      kSecClass as String: kSecClassGenericPassword,
+      kSecAttrService as String: service,
+      kSecAttrAccount as String: account,
+    ]
+    let updateStatus = SecItemUpdate(match as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+    if updateStatus == errSecSuccess { return errSecSuccess }
+    if updateStatus != errSecItemNotFound { return updateStatus }
+    var add = match
+    add[kSecValueData as String] = data
+    add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+    let addStatus = SecItemAdd(add as CFDictionary, nil)
+    if addStatus == errSecMissingEntitlement {
+      // Ad-hoc/unsigned local dev builds fall back to standard login Keychain.
+      add.removeValue(forKey: kSecAttrAccessible as String)
+      return SecItemAdd(add as CFDictionary, nil)
+    }
+    return addStatus
+  }
+
+  func loadData(service: String, account: String) -> (OSStatus, Data?) {
+    let query: [String: Any] = [
+      kSecClass as String: kSecClassGenericPassword,
+      kSecAttrService as String: service,
+      kSecAttrAccount as String: account,
+      kSecReturnData as String: true,
+      kSecMatchLimit as String: kSecMatchLimitOne,
+    ]
+    var item: CFTypeRef?
+    let status = SecItemCopyMatching(query as CFDictionary, &item)
+    return (status, item as? Data)
+  }
+
+  func deleteData(service: String, account: String) -> Int32 {
     let query: [String: Any] = [
       kSecClass as String: kSecClassGenericPassword,
       kSecAttrService as String: service,

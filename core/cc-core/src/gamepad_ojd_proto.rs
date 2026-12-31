@@ -4,16 +4,21 @@
 //! No OpenJoystickDriver source or binaries are bundled; this module only encodes
 //! and decodes documented newline-delimited JSON messages.
 
+use std::fmt;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 #[cfg(unix)]
 use std::time::Duration;
 
 use cc_platform::{GamepadOutputStatus, GamepadStateFrame};
+use hmac::{Hmac, Mac};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
 
 use crate::gamepad_router::VirtualPadProfile;
+
+type HmacSha256 = Hmac<Sha256>;
 
 /// Documented OpenJoystickDriver local endpoint schema version.
 pub const OJD_API_VERSION: &str = "openjoystickdriver/v1alpha7";
@@ -27,14 +32,32 @@ pub const ENV_OJD_TOKEN: &str = "CC_OJD_TOKEN";
 
 const PROOF_DOMAIN: &str = "OpenJoystickDriver endpoint hello 1";
 
-/// Credentials used to answer OJD's `Challenge` line.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// Credentials used to answer OJD's `Challenge` line (token zeroized on drop, redacted in `Debug`).
+#[derive(Clone, Default)]
 pub struct OjdAuthConfig {
     pub token_name: Option<String>,
-    pub token: Option<String>,
+    pub token: Option<Zeroizing<String>>,
+}
+
+impl fmt::Debug for OjdAuthConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OjdAuthConfig")
+            .field("token_name", &self.token_name)
+            .field("token", &self.token.as_ref().map(|_| "[redacted]"))
+            .finish()
+    }
 }
 
 impl OjdAuthConfig {
+    /// Builds credentials wrapping any non-empty secret token in [`Zeroizing`].
+    #[must_use]
+    pub fn new(token_name: Option<String>, token: Option<String>) -> Self {
+        Self {
+            token_name,
+            token: token.map(Zeroizing::new),
+        }
+    }
+
     /// Reads optional token credentials from environment variables.
     #[must_use]
     pub fn from_env() -> Self {
@@ -46,12 +69,7 @@ impl OjdAuthConfig {
             .ok()
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty());
-        Self { token_name, token }
-    }
-
-    #[must_use]
-    pub fn has_token(&self) -> bool {
-        self.token_name.is_some() && self.token.is_some()
+        Self::new(token_name, token)
     }
 }
 
@@ -70,7 +88,11 @@ pub const fn profile_to_ojd_persona(profile: VirtualPadProfile) -> &'static str 
 pub fn compute_token_proof(token: &str, nonce: &str) -> String {
     let key_hash = Sha256::digest(token.as_bytes());
     let message = format!("{PROOF_DOMAIN}\n{nonce}\n\n\n");
-    let digest = hmac_sha256(&key_hash, message.as_bytes());
+    let Ok(mut mac) = HmacSha256::new_from_slice(&key_hash) else {
+        return String::new();
+    };
+    mac.update(message.as_bytes());
+    let digest = mac.finalize().into_bytes();
     let mut hex = String::with_capacity(64);
     for byte in digest {
         hex.push(hex_digit(byte >> 4));
@@ -87,33 +109,13 @@ fn hex_digit(nibble: u8) -> char {
     }
 }
 
-fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
-    const BLOCK_SIZE: usize = 64;
-    let mut k_pad = [0u8; BLOCK_SIZE];
-    if key.len() > BLOCK_SIZE {
-        let hashed = Sha256::digest(key);
-        k_pad[..32].copy_from_slice(&hashed);
-    } else {
-        k_pad[..key.len()].copy_from_slice(key);
+/// Maps an OJD `Status` error code to CrossConnect's readiness status.
+#[must_use]
+pub(crate) fn status_from_ojd_code(code: Option<&str>) -> GamepadOutputStatus {
+    match code {
+        Some("E1001" | "E1014") => GamepadOutputStatus::CompanionMissing,
+        _ => GamepadOutputStatus::CompanionPermissionRequired,
     }
-    let mut ipad = [0x36u8; BLOCK_SIZE];
-    let mut opad = [0x5cu8; BLOCK_SIZE];
-    for i in 0..BLOCK_SIZE {
-        ipad[i] ^= k_pad[i];
-        opad[i] ^= k_pad[i];
-    }
-    let mut inner = Sha256::new();
-    inner.update(ipad);
-    inner.update(data);
-    let inner_digest = inner.finalize();
-
-    let mut outer = Sha256::new();
-    outer.update(opad);
-    outer.update(inner_digest);
-    let out = outer.finalize();
-    let mut result = [0u8; 32];
-    result.copy_from_slice(&out);
-    result
 }
 
 /// Parses an inbound `Challenge` line and returns its `nonce`.
@@ -247,11 +249,7 @@ pub fn classify_hello_reply(line: &str) -> (GamepadOutputStatus, Option<String>)
         Some("Welcome") => (GamepadOutputStatus::NativeReady, None),
         Some("Status") => {
             let code = val.get("code").and_then(Value::as_str).map(str::to_owned);
-            let status = match code.as_deref() {
-                Some("E1001" | "E1014") => GamepadOutputStatus::CompanionMissing,
-                _ => GamepadOutputStatus::CompanionPermissionRequired,
-            };
-            (status, code)
+            (status_from_ojd_code(code.as_deref()), code)
         }
         _ => (GamepadOutputStatus::CompanionPermissionRequired, None),
     }
@@ -325,7 +323,7 @@ fn darwin_user_temp_dir() -> Option<String> {
         .clone()
 }
 
-/// Resolves candidate OJD socket paths (`CC_OJD_SOCKET`, `_CS_DARWIN_USER_TEMP_DIR`, `$TMPDIR`, `/tmp`).
+/// Resolves candidate OJD socket paths (`CC_OJD_SOCKET`, `_CS_DARWIN_USER_TEMP_DIR`).
 #[must_use]
 pub fn candidate_ojd_socket_paths() -> Vec<PathBuf> {
     let mut out = Vec::new();
@@ -336,18 +334,6 @@ pub fn candidate_ojd_socket_paths() -> Vec<PathBuf> {
     }
     if let Some(darwin_tmp) = darwin_user_temp_dir() {
         out.push(PathBuf::from(darwin_tmp).join(OJD_SOCKET_FILENAME));
-    }
-    if let Ok(tmpdir) = std::env::var("TMPDIR")
-        && !tmpdir.trim().is_empty()
-    {
-        let p = PathBuf::from(tmpdir.trim()).join(OJD_SOCKET_FILENAME);
-        if !out.contains(&p) {
-            out.push(p);
-        }
-    }
-    let tmp_fallback = PathBuf::from("/tmp").join(OJD_SOCKET_FILENAME);
-    if !out.contains(&tmp_fallback) {
-        out.push(tmp_fallback);
     }
     out
 }
@@ -375,11 +361,7 @@ pub(crate) fn perform_hello_handshake(
     }
     let Some(nonce) = parse_challenge_nonce(&challenge_line) else {
         let code = parse_status_code(&challenge_line);
-        let st = match code.as_deref() {
-            Some("E1001" | "E1014") => GamepadOutputStatus::CompanionMissing,
-            _ => GamepadOutputStatus::CompanionPermissionRequired,
-        };
-        return (st, code);
+        return (status_from_ojd_code(code.as_deref()), code);
     };
     if writer
         .write_all(encode_hello_line(&nonce, auth).as_bytes())

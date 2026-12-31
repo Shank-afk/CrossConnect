@@ -23,7 +23,7 @@ pub use pairing_common::{
     DEFAULT_PAIR_ROLE, InstantClock, MonotonicClock, PairedPeerRecord, PairingCoordinator,
 };
 pub use pairing_pin::PairingPin;
-pub use peer_conn::PeerConnection;
+pub use peer_conn::{PeerConnection, now_unix_us};
 
 /// Verifies the single `ring`-backed `rustls` crypto provider can be instantiated
 /// and returns its identifier.

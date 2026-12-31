@@ -34,8 +34,24 @@ final class CcAudioTap: NSObject {
   private var tapIsNonInterleaved = false
   private var scStreamBox: AnyObject?
   private var scOutputBox: AnyObject?
+  // Pre-allocated stereo float ring buffer avoids heap allocations inside CoreAudio IOProc.
+  private let ringCap = 96_000
+  private let ringPtr: UnsafeMutablePointer<Float>
+  private var ringWriteHead = 0
+  private var ringReadHead = 0
+  private var ringCount = 0
+  private var resampler = CcAudioPcm.ResamplerState()
 
-  private override init() { super.init() }
+  private override init() {
+    ringPtr = UnsafeMutablePointer<Float>.allocate(capacity: 96_000)
+    ringPtr.initialize(repeating: 0, count: 96_000)
+    super.init()
+  }
+
+  deinit {
+    ringPtr.deinitialize(count: ringCap)
+    ringPtr.deallocate()
+  }
 
   func setLocalPassthrough(enabled: Bool, delayMs: UInt32) -> Int32 {
     lifecycleQueue.sync {
@@ -91,14 +107,18 @@ final class CcAudioTap: NSObject {
       running = false
       tapGeneration &+= 1
       onPcm = nil
+      ringWriteHead = 0
+      ringReadHead = 0
+      ringCount = 0
+      let oldStream = scStreamBox
+      scStreamBox = nil
+      scOutputBox = nil
       stateLock.unlock()
 
       CcLocalAudioOut.shared.stop()
       if #available(macOS 14.2, *) { stopProcessTap() }
       if #available(macOS 13.0, *) {
-        if let s = scStreamBox as? SCStream { s.stopCapture { _ in } }
-        scStreamBox = nil
-        scOutputBox = nil
+        if let s = oldStream as? SCStream { s.stopCapture { _ in } }
       }
       if wasRunning { NSLog("[CrossConnect] CoreAudio Process Tap stopped and destroyed cleanly") }
       return 0
@@ -228,27 +248,51 @@ final class CcAudioTap: NSObject {
   private func handleAudioBufferList(_ ablPtr: UnsafePointer<AudioBufferList>, generation: UInt64) {
     let abl = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: ablPtr))
     guard abl.count > 0 else { return }
-    let stereo = CcAudioPcm.extractStereoFloats(
+    stateLock.lock()
+    let wrote = CcAudioPcm.extractStereoFloatsInto(
+      ring: ringPtr, capacity: ringCap, writeHead: &ringWriteHead,
       abl: abl, isFloat: tapIsFloat, isSignedInt: tapIsSignedInt,
       bits: tapBitsPerChannel, nonInterleaved: tapIsNonInterleaved, channels: Int(tapChannels)
     )
-    guard !stereo.isEmpty else { return }
+    if wrote > ringCap {
+      ringReadHead = ringWriteHead
+      ringCount = ringCap
+    } else if ringCount + wrote > ringCap {
+      let drop = ringCount + wrote - ringCap
+      ringReadHead = (ringReadHead + drop) % ringCap
+      ringCount = ringCap
+    } else {
+      ringCount += wrote
+    }
     let sr = tapSampleRate
+    stateLock.unlock()
+    guard wrote > 0 else { return }
     encodeQueue.async { [weak self] in
-      guard let self else { return }
-      self.stateLock.lock()
-      let valid = self.running && self.tapGeneration == generation
-      self.stateLock.unlock()
-      guard valid else { return }
-      let (pcm, frames, peak) = CcAudioPcm.toI16WithPeak(
-        CcAudioPcm.resampleStereoTo48k(stereo, fromRate: sr)
-      )
-      self.emitPcm(pcm, frames: frames, peak: peak)
+      self?.drainRing(generation: generation, sampleRate: sr)
     }
   }
 
-  private func emitPcm(_ pcmData: Data, frames: Int, peak: Int16) {
-    _ = frames; _ = peak
+  private func drainRing(generation: UInt64, sampleRate: Double) {
+    stateLock.lock()
+    guard running && tapGeneration == generation && ringCount > 0 else {
+      stateLock.unlock()
+      return
+    }
+    let avail = ringCount
+    var chunk = [Float](repeating: 0, count: avail)
+    for i in 0..<avail {
+      chunk[i] = ringPtr[ringReadHead]
+      ringReadHead = (ringReadHead + 1) % ringCap
+    }
+    ringCount = 0
+    stateLock.unlock()
+    let pcm = CcAudioPcm.toI16(
+      CcAudioPcm.resampleStereoTo48k(chunk, fromRate: sampleRate, state: &resampler)
+    )
+    emitPcm(pcm)
+  }
+
+  private func emitPcm(_ pcmData: Data) {
     stateLock.lock()
     let cb = onPcm
     let wantLocal = localEnabled
@@ -304,13 +348,20 @@ final class CcAudioTap: NSObject {
       cfg.sampleRate = 48000; cfg.channelCount = 2; cfg.width = 2; cfg.height = 2
       let stream = SCStream(filter: filter, configuration: cfg, delegate: nil)
       let adapter = ScAudioOutputAdapter { [weak self] sb in
-        if let (pcm, frames, peak) = CcAudioPcm.decodeSampleBuffer(sb) {
-          self?.emitPcm(pcm, frames: frames, peak: peak)
+        guard let self else { return }
+        if let pcm = CcAudioPcm.decodeSampleBuffer(sb, resampler: &self.resampler) {
+          self.emitPcm(pcm)
         }
       }
       try? stream.addStreamOutput(adapter, type: .audio, sampleHandlerQueue: self.encodeQueue)
       stream.startCapture { startErr in
-        if startErr == nil { self.scStreamBox = stream; self.scOutputBox = adapter; result = 0 }
+        if startErr == nil {
+          self.stateLock.lock()
+          self.scStreamBox = stream
+          self.scOutputBox = adapter
+          self.stateLock.unlock()
+          result = 0
+        }
         sem.signal()
       }
     }

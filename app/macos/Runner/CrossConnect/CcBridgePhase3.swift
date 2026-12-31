@@ -134,12 +134,17 @@ final class CcOjdAuth {
           result(FlutterError(code: "KEYCHAIN_ERROR", message: "Keychain save failed (\(saveRc)).", details: nil))
           return
         }
-        let probeRc = self.pushToCore(name: name, token: token)
-        result(probeRc)
+        // Probe OJD off the macOS main/platform thread so UI never stalls.
+        DispatchQueue.global(qos: .userInitiated).async {
+          let probeRc = self.pushToCore(name: name, token: token)
+          DispatchQueue.main.async { result(probeRc) }
+        }
       case "clearToken":
-        self.deleteFromKeychain()
-        _ = cc_platform_set_ojd_token(nil, nil)
-        result(true)
+        let delRc = CcKeychain.shared.deleteData(service: self.service, account: self.account)
+        DispatchQueue.global(qos: .userInitiated).async {
+          _ = cc_platform_set_ojd_token(nil, nil)
+          DispatchQueue.main.async { result(delRc == 0) }
+        }
       case "hasToken":
         result(self.loadFromKeychain() != nil)
       default:
@@ -151,7 +156,9 @@ final class CcOjdAuth {
 
   func restoreIntoCore() {
     guard let saved = loadFromKeychain() else { return }
-    _ = pushToCore(name: saved.name, token: saved.token)
+    DispatchQueue.global(qos: .utility).async {
+      _ = self.pushToCore(name: saved.name, token: saved.token)
+    }
   }
 
   private func pushToCore(name: String, token: String) -> Int32 {
@@ -164,51 +171,24 @@ final class CcOjdAuth {
 
   private func saveToKeychain(name: String, token: String) -> OSStatus {
     let payload: [String: String] = ["name": name, "token": token]
-    guard let data = try? JSONSerialization.data(withJSONObject: payload) else {
+    guard var data = try? JSONSerialization.data(withJSONObject: payload) else {
       return errSecInternalError
     }
-    let match: [String: Any] = [
-      kSecClass as String: kSecClassGenericPassword,
-      kSecAttrService as String: service,
-      kSecAttrAccount as String: account,
-    ]
-    let updateStatus = SecItemUpdate(match as CFDictionary, [kSecValueData as String: data] as CFDictionary)
-    if updateStatus == errSecSuccess { return errSecSuccess }
-    if updateStatus != errSecItemNotFound { return updateStatus }
-    var add = match
-    add[kSecValueData as String] = data
-    add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-    let addStatus = SecItemAdd(add as CFDictionary, nil)
-    if addStatus == errSecMissingEntitlement {
-      add.removeValue(forKey: kSecAttrAccessible as String)
-      return SecItemAdd(add as CFDictionary, nil)
+    defer {
+      data.resetBytes(in: 0..<data.count)
     }
-    return addStatus
+    return CcKeychain.shared.saveData(service: service, account: account, data: data)
   }
 
   private func loadFromKeychain() -> (name: String, token: String)? {
-    let query: [String: Any] = [
-      kSecClass as String: kSecClassGenericPassword,
-      kSecAttrService as String: service,
-      kSecAttrAccount as String: account,
-      kSecReturnData as String: true,
-      kSecMatchLimit as String: kSecMatchLimitOne,
-    ]
-    var item: CFTypeRef?
-    guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
-          let data = item as? Data,
-          let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: String],
+    let (status, rawData) = CcKeychain.shared.loadData(service: service, account: account)
+    guard status == errSecSuccess, var data = rawData else { return nil }
+    defer {
+      data.resetBytes(in: 0..<data.count)
+    }
+    guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: String],
           let name = obj["name"], let token = obj["token"], !name.isEmpty, !token.isEmpty
     else { return nil }
     return (name, token)
-  }
-
-  private func deleteFromKeychain() {
-    let query: [String: Any] = [
-      kSecClass as String: kSecClassGenericPassword,
-      kSecAttrService as String: service,
-      kSecAttrAccount as String: account,
-    ]
-    SecItemDelete(query as CFDictionary)
   }
 }

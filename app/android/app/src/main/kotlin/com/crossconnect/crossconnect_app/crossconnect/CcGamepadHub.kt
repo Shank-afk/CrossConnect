@@ -12,13 +12,11 @@ import android.view.MotionEvent
 import kotlin.math.roundToInt
 
 /**
- * Low-latency edge-triggered Android gamepad reader (`InputDevice`) with per-device
- * `padId` allocation and controller-only rumble (`VibratorManager`, API 31+).
- *
- * Note: Unrooted Android delivers controller events only while CrossConnect's Activity is focused.
+ * Low-latency edge-triggered Android gamepad reader (`InputDevice`) with thread-safe
+ * per-device `padId` allocation, separate key vs. hat D-pad masks, and controller-only rumble.
  */
 class CcGamepadHub(
-    private val context: Context,
+    context: Context,
     private val onStateChanged: (Int, Int, Int, Int, Int, Int, Int, Int) -> Unit,
     private val onPresenceChanged: (Int, Boolean, String, Boolean) -> Unit,
 ) : InputManager.InputDeviceListener {
@@ -34,28 +32,37 @@ class CcGamepadHub(
 
     private data class PadState(
         val padId: Int,
-        var buttons: Int = 0,
+        var keyButtons: Int = 0,
+        var hatButtons: Int = 0,
         var lastSnap: PadSnapshot? = null,
     )
 
     private val inputManager = context.getSystemService(Context.INPUT_SERVICE) as? InputManager
+    private val stateLock = Any()
     private val deviceStates = HashMap<Int, PadState>()
     private val usedPadIds = HashSet<Int>()
     private var started = false
 
     fun start() {
-        if (started) return
-        started = true
-        inputManager?.registerInputDeviceListener(this, null)
-        scanExistingDevices()
+        val toScan = synchronized(stateLock) {
+            if (started) return
+            started = true
+            inputManager?.registerInputDeviceListener(this, null)
+            InputDevice.getDeviceIds()
+        }
+        for (id in toScan) {
+            InputDevice.getDevice(id)?.let { if (isGamepad(it)) ensureAnnounced(it) }
+        }
     }
 
     fun stop() {
-        if (!started) return
-        started = false
-        inputManager?.unregisterInputDeviceListener(this)
-        deviceStates.clear()
-        usedPadIds.clear()
+        synchronized(stateLock) {
+            if (!started) return
+            started = false
+            inputManager?.unregisterInputDeviceListener(this)
+            deviceStates.clear()
+            usedPadIds.clear()
+        }
     }
 
     fun handleKeyEvent(ev: KeyEvent): Boolean {
@@ -66,10 +73,22 @@ class CcGamepadHub(
         val bit = mapButtonBit(ev.keyCode) ?: return false
         if (ev.repeatCount > 0) return true
         val dev = ev.device ?: return false
-        val st = ensureAnnounced(dev)
-        st.buttons = if (ev.action == KeyEvent.ACTION_DOWN) st.buttons or bit else st.buttons and bit.inv()
-        val prev = st.lastSnap ?: PadSnapshot(0, 0, 0, 0, 0, 0, 0)
-        emitIfChanged(st, PadSnapshot(st.buttons, prev.lx, prev.ly, prev.rx, prev.ry, prev.lt, prev.rt))
+        val (padId, next) = synchronized(stateLock) {
+            val (st, announced) = getOrCreateStateLocked(dev)
+            st.keyButtons = if (ev.action == KeyEvent.ACTION_DOWN) st.keyButtons or bit else st.keyButtons and bit.inv()
+            val prev = st.lastSnap ?: PadSnapshot(0, 0, 0, 0, 0, 0, 0)
+            val snap = PadSnapshot(st.keyButtons or st.hatButtons, prev.lx, prev.ly, prev.rx, prev.ry, prev.lt, prev.rt)
+            val emit = if (snap != st.lastSnap) { st.lastSnap = snap; snap } else null
+            Triple(st.padId, emit, announced)
+        }.let { (padId, emit, announced) ->
+            if (announced != null) {
+                onPresenceChanged(padId, true, announced.first, announced.second)
+            }
+            padId to emit
+        }
+        if (next != null) {
+            onStateChanged(padId, next.buttons, next.lx, next.ly, next.rx, next.ry, next.lt, next.rt)
+        }
         return true
     }
 
@@ -77,7 +96,6 @@ class CcGamepadHub(
         if ((ev.source and InputDevice.SOURCE_JOYSTICK) != InputDevice.SOURCE_JOYSTICK) return false
         if (ev.action != MotionEvent.ACTION_MOVE) return false
         val dev = ev.device ?: return false
-        val st = ensureAnnounced(dev)
         val lx = axisToI16(ev.getAxisValue(MotionEvent.AXIS_X))
         val ly = axisToI16(ev.getAxisValue(MotionEvent.AXIS_Y))
         val rx = axisToI16(ev.getAxisValue(MotionEvent.AXIS_Z))
@@ -86,19 +104,34 @@ class CcGamepadHub(
         val rt = trigToU8(maxOf(ev.getAxisValue(MotionEvent.AXIS_RTRIGGER), ev.getAxisValue(MotionEvent.AXIS_GAS)))
         val hatX = ev.getAxisValue(MotionEvent.AXIS_HAT_X)
         val hatY = ev.getAxisValue(MotionEvent.AXIS_HAT_Y)
-        var buttons = st.buttons and ((0x0F shl 11).inv())
-        if (hatY < -0.5f) buttons = buttons or (1 shl 11)
-        if (hatY > 0.5f) buttons = buttons or (1 shl 12)
-        if (hatX < -0.5f) buttons = buttons or (1 shl 13)
-        if (hatX > 0.5f) buttons = buttons or (1 shl 14)
-        st.buttons = buttons
-        emitIfChanged(st, PadSnapshot(buttons, lx, ly, rx, ry, lt, rt))
+        var hat = 0
+        if (hatY < -0.5f) hat = hat or (1 shl 11)
+        if (hatY > 0.5f) hat = hat or (1 shl 12)
+        if (hatX < -0.5f) hat = hat or (1 shl 13)
+        if (hatX > 0.5f) hat = hat or (1 shl 14)
+
+        val (padId, next, announced) = synchronized(stateLock) {
+            val (st, ann) = getOrCreateStateLocked(dev)
+            // Keep discrete KEYCODE_DPAD_* bits untouched when joystick updates AXIS_HAT.
+            st.hatButtons = hat
+            val snap = PadSnapshot(st.keyButtons or st.hatButtons, lx, ly, rx, ry, lt, rt)
+            val emit = if (snap != st.lastSnap) { st.lastSnap = snap; snap } else null
+            Triple(st.padId, emit, ann)
+        }
+        if (announced != null) {
+            onPresenceChanged(padId, true, announced.first, announced.second)
+        }
+        if (next != null) {
+            onStateChanged(padId, next.buttons, next.lx, next.ly, next.rx, next.ry, next.lt, next.rt)
+        }
         return true
     }
 
     /** Called from Rust JNI (`PERIPHERAL_CTRL` `GamepadRumble`). */
     fun setRumble(padId: Int, lowFreq: Int, highFreq: Int, durationMs: Int): Boolean {
-        val deviceId = deviceStates.entries.firstOrNull { it.value.padId == padId }?.key ?: return false
+        val deviceId = synchronized(stateLock) {
+            deviceStates.entries.firstOrNull { it.value.padId == padId }?.key
+        } ?: return false
         val dev = InputDevice.getDevice(deviceId) ?: return false
         val vib = controllerVibrator(dev) ?: return false
         if (!vib.hasVibrator()) return false
@@ -125,35 +158,36 @@ class CcGamepadHub(
     }
 
     override fun onInputDeviceRemoved(deviceId: Int) {
-        val removed = deviceStates.remove(deviceId) ?: return
-        usedPadIds.remove(removed.padId)
+        val removed = synchronized(stateLock) {
+            val st = deviceStates.remove(deviceId) ?: return
+            usedPadIds.remove(st.padId)
+            st
+        }
         onPresenceChanged(removed.padId, false, "", false)
     }
 
     override fun onInputDeviceChanged(deviceId: Int) = Unit
 
-    private fun scanExistingDevices() {
-        for (id in InputDevice.getDeviceIds()) {
-            InputDevice.getDevice(id)?.let { if (isGamepad(it)) ensureAnnounced(it) }
+    private fun ensureAnnounced(dev: InputDevice) {
+        val (padId, announced) = synchronized(stateLock) {
+            val (st, ann) = getOrCreateStateLocked(dev)
+            st.padId to ann
+        }
+        if (announced != null) {
+            onPresenceChanged(padId, true, announced.first, announced.second)
         }
     }
 
-    private fun ensureAnnounced(dev: InputDevice): PadState {
-        deviceStates[dev.id]?.let { return it }
+    private fun getOrCreateStateLocked(dev: InputDevice): Pair<PadState, Pair<String, Boolean>?> {
+        deviceStates[dev.id]?.let { return it to null }
         var slot = 0
         while (usedPadIds.contains(slot) && slot < 255) slot++
         usedPadIds.add(slot)
         val st = PadState(padId = slot)
         deviceStates[dev.id] = st
         val hasRumble = controllerVibrator(dev)?.hasVibrator() == true
-        onPresenceChanged(slot, true, dev.name.ifBlank { "Bluetooth Gamepad" }, hasRumble)
-        return st
-    }
-
-    private fun emitIfChanged(st: PadState, next: PadSnapshot) {
-        if (next == st.lastSnap) return
-        st.lastSnap = next
-        onStateChanged(st.padId, next.buttons, next.lx, next.ly, next.rx, next.ry, next.lt, next.rt)
+        val label = dev.name.ifBlank { "Bluetooth Gamepad" }
+        return st to (label to hasRumble)
     }
 
     private fun controllerVibrator(dev: InputDevice): Vibrator? {

@@ -16,7 +16,9 @@ use crate::framing::{
 };
 use crate::identity::CertHash;
 
-fn now_unix_us() -> u64 {
+/// Returns current Unix wall-clock time in microseconds.
+#[must_use]
+pub fn now_unix_us() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_micros()).unwrap_or(u64::MAX))

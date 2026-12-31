@@ -89,15 +89,7 @@ pub(crate) fn set_audio_outputs_impl(
     let mut targets = HashSet::new();
     for hex in target_peer_hexes {
         let pid = PeerId::from_hex(&hex).map_err(|e| e.to_string())?;
-        let allowed = rt
-            .store
-            .get_peer(pid)
-            .ok()
-            .flatten()
-            .is_some_and(|p| p.permissions.allow_audio_gamepad);
-        if !allowed {
-            return Err("audio/gamepad permission is disabled for selected device".to_owned());
-        }
+        require_audio_allowed(&rt, pid)?;
         targets.insert(pid);
     }
     apply_audio_outputs(&rt, local_enabled, targets)?;
@@ -162,6 +154,9 @@ pub(crate) fn get_gamepad_hub_status_impl() -> Result<GamepadHubStatusDto, Strin
         GamepadOutputStatus::CompanionPermissionRequired => ("kbm_fallback", "permission_required"),
         GamepadOutputStatus::KbmFallback => ("kbm_fallback", "fallback"),
     };
+    let _mode_label = cc_platform::HostShimRegistry::global()
+        .gamepad_output()
+        .map_or("kbm_fallback", |o| o.mode_label());
     Ok(GamepadHubStatusDto {
         backend_mode: backend_mode.to_owned(),
         ojd_status: ojd_status.to_owned(),

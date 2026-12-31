@@ -1,5 +1,4 @@
 import 'package:crossconnect_app/src/rust/api_types_phase3.dart';
-import 'package:crossconnect_app/src/state/ojd_channel.dart';
 import 'package:crossconnect_app/src/ui/widgets/status_badge.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -14,6 +13,8 @@ class GamepadHubCard extends StatelessWidget {
     required this.onTestRumble,
     this.isAndroidSender = false,
     this.isMacHost = false,
+    this.onSaveOjdToken,
+    this.onClearOjdToken,
     this.onOjdTokenUpdated,
   });
 
@@ -23,9 +24,13 @@ class GamepadHubCard extends StatelessWidget {
   final void Function(String peerIdHex, int padId) onTestRumble;
   final bool isAndroidSender;
   final bool isMacHost;
+  final Future<int?> Function(String name, String token)? onSaveOjdToken;
+  final Future<void> Function()? onClearOjdToken;
   final VoidCallback? onOjdTokenUpdated;
 
   Future<void> _showOjdTokenDialog(BuildContext context) async {
+    final saveFn = onSaveOjdToken;
+    if (saveFn == null) return;
     final nameCtrl = TextEditingController(text: 'CrossConnect');
     final tokenCtrl = TextEditingController();
     try {
@@ -78,10 +83,7 @@ class GamepadHubCard extends StatelessWidget {
         ),
       );
       if (result == null || result.$1.isEmpty || result.$2.isEmpty) return;
-      final rc = await OjdAuthChannel.saveToken(
-        name: result.$1,
-        token: result.$2,
-      );
+      final rc = await saveFn(result.$1, result.$2);
       onOjdTokenUpdated?.call();
       if (!context.mounted) return;
       final msg = switch (rc) {
@@ -174,15 +176,37 @@ class GamepadHubCard extends StatelessWidget {
                       'as Xbox / DualShock 4 / DualSense (stored in macOS Keychain).',
                       style: textTheme.bodySmall,
                     ),
-                    if (isMacHost) ...[
+                    if (isMacHost && onSaveOjdToken != null) ...[
                       const SizedBox(height: 10),
-                      FilledButton.tonalIcon(
-                        onPressed: () => _showOjdTokenDialog(context),
-                        icon: const Icon(Icons.key),
-                        label: const Text('Connect OJD Token'),
+                      Semantics(
+                        button: true,
+                        label: 'Connect OpenJoystickDriver token',
+                        child: FilledButton.tonalIcon(
+                          onPressed: () => _showOjdTokenDialog(context),
+                          icon: const Icon(Icons.key),
+                          label: const Text('Connect OJD Token'),
+                        ),
                       ),
                     ],
                   ],
+                ),
+              ),
+            ],
+            if (isMacHost && isNative && onClearOjdToken != null) ...[
+              const SizedBox(height: 10),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Semantics(
+                  button: true,
+                  label: 'Clear saved OpenJoystickDriver token',
+                  child: TextButton.icon(
+                    onPressed: () async {
+                      await onClearOjdToken!();
+                      onOjdTokenUpdated?.call();
+                    },
+                    icon: const Icon(Icons.link_off),
+                    label: const Text('Clear OJD Token'),
+                  ),
                 ),
               ),
             ],
@@ -202,10 +226,15 @@ class GamepadHubCard extends StatelessWidget {
                     ('ds4', 'DualShock 4'),
                     ('dualsense', 'DualSense'),
                   ])
-                    ChoiceChip(
-                      label: Text(label),
+                    Semantics(
+                      button: true,
                       selected: status.profile == id,
-                      onSelected: (_) => onSelectProfile(id),
+                      label: 'Virtual controller profile $label',
+                      child: ChoiceChip(
+                        label: Text(label),
+                        selected: status.profile == id,
+                        onSelected: (_) => onSelectProfile(id),
+                      ),
                     ),
                 ],
               ),
@@ -223,10 +252,15 @@ class GamepadHubCard extends StatelessWidget {
                     ('wasd_mouse', 'WASD + Mouse'),
                     ('arrow_action', 'Arrow + Action'),
                   ])
-                    ChoiceChip(
-                      label: Text(label),
+                    Semantics(
+                      button: true,
                       selected: status.kbmPreset == id,
-                      onSelected: (_) => onSelectKbmPreset(id),
+                      label: 'Keyboard and mouse fallback preset $label',
+                      child: ChoiceChip(
+                        label: Text(label),
+                        selected: status.kbmPreset == id,
+                        onSelected: (_) => onSelectKbmPreset(id),
+                      ),
                     ),
                 ],
               ),
@@ -251,10 +285,14 @@ class GamepadHubCard extends StatelessWidget {
                     pad.hasRumble ? 'Rumble supported' : 'No rumble motor',
                   ),
                   trailing: pad.hasRumble
-                      ? TextButton(
-                          onPressed: () =>
-                              onTestRumble(pad.peerIdHex, pad.padId),
-                          child: const Text('Test Rumble'),
+                      ? Semantics(
+                          button: true,
+                          label: 'Test rumble for ${pad.name}',
+                          child: TextButton(
+                            onPressed: () =>
+                                onTestRumble(pad.peerIdHex, pad.padId),
+                            child: const Text('Test Rumble'),
+                          ),
                         )
                       : null,
                 ),

@@ -68,13 +68,15 @@ fn health_check_reports_expected_metadata() {
 fn route_events_respect_local_pin_and_active_source_authority() {
     use cc_protocol::wire::proto::{AudioRouteEvent, audio_route_event};
     let router = AudioRouter::new();
+    let local = PeerId::from_bytes([1u8; 32]);
     let src = PeerId::from_bytes([10u8; 32]);
     let other = PeerId::from_bytes([11u8; 32]);
     router.set_source_pin(Some(src), true);
 
-    // Non-source peer cannot unpin or steal focus from a locally pinned source.
+    // Non-source peer cannot unpin, steal focus, or overwrite SyncConfig.
     router.on_route_event(
         other,
+        local,
         &AudioRouteEvent {
             action: audio_route_event::Action::UnpinSource as i32,
             ..Default::default()
@@ -82,14 +84,72 @@ fn route_events_respect_local_pin_and_active_source_authority() {
     );
     router.on_route_event(
         other,
+        local,
         &AudioRouteEvent {
             action: audio_route_event::Action::PinSource as i32,
             pinned: true,
             ..Default::default()
         },
     );
+    router.on_route_event(
+        other,
+        local,
+        &AudioRouteEvent {
+            action: audio_route_event::Action::SyncConfig as i32,
+            sync_delay_ms: 240,
+            peer_trim_ms: 99,
+            active_target_peer_ids: vec![local.as_bytes().to_vec()],
+            ..Default::default()
+        },
+    );
     assert!(router.snapshot().pinned);
     assert_eq!(router.snapshot().active_source, Some(src));
+    assert_eq!(
+        router.inner.lock().map(|g| g.rx_sync_delay_ms).ok(),
+        Some(DEFAULT_SYNC_DELAY_MS)
+    );
+
+    // Active source omitting `local` stops RX playback immediately.
+    if let Ok(mut g) = router.inner.lock() {
+        g.playing_rx = true;
+    }
+    router.on_route_event(
+        src,
+        local,
+        &AudioRouteEvent {
+            action: audio_route_event::Action::SyncConfig as i32,
+            active_target_peer_ids: Vec::new(),
+            ..Default::default()
+        },
+    );
+    assert_eq!(router.inner.lock().map(|g| g.playing_rx).ok(), Some(false));
+}
+
+#[test]
+fn audio_rx_idle_watchdog_stops_stale_playback() {
+    let router = AudioRouter::new();
+    if let Ok(mut g) = router.inner.lock() {
+        g.playing_rx = true;
+        g.last_rx_packet_us = 1_000_000;
+    }
+    assert!(!router.stop_if_rx_idle(2_000_000, 2_500_000));
+    assert!(router.stop_if_rx_idle(4_000_000, 2_500_000));
+    assert_eq!(router.inner.lock().map(|g| g.playing_rx).ok(), Some(false));
+}
+
+#[test]
+fn audio_captured_pcm_fans_out_without_targets_no_ops() {
+    let router = AudioRouter::new();
+    let p = PeerId::from_bytes([8u8; 32]);
+    let _ = router.set_outputs(true, HashSet::from([p]));
+    let silence = vec![0u8; 1920 * 2];
+    let mut lookups = 0usize;
+    router.on_captured_pcm(&silence, |_| {
+        lookups += 1;
+        None
+    });
+    assert!(lookups >= 1);
+    assert!(router.on_peer_disconnected(p));
 }
 
 #[test]

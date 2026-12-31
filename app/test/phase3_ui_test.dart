@@ -164,6 +164,7 @@ void main() {
   testWidgets('multi-device toggle and OJD setup render cleanly', (
     tester,
   ) async {
+    final semHandle = tester.ensureSemantics();
     final fake = _FakePhase3Client();
     await tester.pumpWidget(
       MaterialApp(
@@ -193,7 +194,77 @@ void main() {
     await tester.drag(find.byType(Slider).first, const Offset(40, 0));
     await tester.pumpAndSettle();
     expect(fake.lastTrim, isNotNull);
+    expect(fake.lastTrim!, greaterThanOrEqualTo(-100));
+    expect(fake.lastTrim!, lessThanOrEqualTo(150));
+    final audioSem = tester
+        .getSemantics(find.text('Synced Output Active'))
+        .label;
+    expect('Synced Output Active'.allMatches(audioSem).length, 1);
+    final gpSem = tester.getSemantics(find.text('KB/M Fallback Active')).label;
+    expect('KB/M Fallback Active'.allMatches(gpSem).length, 1);
+    semHandle.dispose();
   });
+
+  testWidgets(
+    'renders Android receiver/sender mode and Clear OJD Token action',
+    (tester) async {
+      final fake = _FakePhase3Client();
+      const androidSnap = CcRuntimeSnapshot(
+        local: CcLocalDevice(
+          peerIdHex: '2233',
+          peerIdShort: '2233',
+          displayName: 'OPD2608',
+          osKind: .android,
+          quicPort: 48900,
+          onboardingCompleted: true,
+          listenAddrs: ['192.168.1.8'],
+          usingEphemeralIdentity: false,
+        ),
+        nearby: [],
+        paired: [],
+        pairing: CcPairingStatus(
+          mode: 'idle',
+          expiresInSecs: 0,
+          attemptsRemaining: 5,
+          lockoutSeconds: 0,
+        ),
+        permissions: CcPermissionSnapshot(
+          platform: 'android',
+          distributionChannel: 'apk',
+          items: [],
+          notes: [],
+        ),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: HubScreen(client: fake, snapshot: androidSnap),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Sender mode'), findsOneWidget);
+      final syncSlider = tester.widget<Slider>(find.byType(Slider).first);
+      expect(syncSlider.onChanged, isNull);
+
+      fake.gamepad = const GamepadHubStatusDto(
+        backendMode: 'native_ojd',
+        ojdStatus: 'ready',
+        profile: 'ds4',
+        kbmPreset: 'wasd_mouse',
+        activePads: [],
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: HubScreen(client: fake, snapshot: _sampleSnapshot()),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Clear OJD Token'), findsOneWidget);
+    },
+  );
 
   testWidgets('renders ducking indicator and OJD permission badge cleanly', (
     tester,

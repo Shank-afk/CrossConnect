@@ -1,13 +1,12 @@
 //! Optional OpenJoystickDriver (`openjoystickdriver/v1alpha7`) local `AF_UNIX` client (`ADR-020`).
 //!
 //! Connects strictly to a user-installed, separately signed OpenJoystickDriver endpoint
-//! (no OJD source or binaries bundled). Implements the real `Challenge` -> `Hello` (token
-//! HMAC-SHA256 or signed-app `requestAccess`) -> `Welcome` -> `FeedRequest` -> `FeedSession`
-//! handshake, background `KeepAlive` heartbeat (1 s), inbound `RumbleCommand` forwarding,
-//! and clean fallback to `fallback` when OJD is disabled or ungranted.
+//! (no OJD source or binaries bundled). Reconnects asynchronously off the Tokio worker
+//! thread, guards session status updates with a monotonic generation ID, and falls back
+//! cleanly to `fallback` when OJD is unavailable or ungranted.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -15,59 +14,21 @@ use cc_platform::{
     GamepadOutput, GamepadOutputStatus, GamepadStateFrame, PlatformError, PlatformResult,
     RumbleCallback,
 };
-use tracing::{info, warn};
+use tracing::warn;
+
+#[cfg(unix)]
+#[path = "gamepad_ojd_session.rs"]
+mod session;
 
 pub use crate::gamepad_ojd_proto::candidate_ojd_socket_paths;
 #[cfg(unix)]
 use crate::gamepad_ojd_proto::perform_hello_handshake;
-use crate::gamepad_ojd_proto::{
-    OjdAuthConfig, encode_feed_request_line, encode_frame_line, encode_keepalive_line,
-    is_feed_session_line, parse_rumble_command, parse_status_code,
-};
+use crate::gamepad_ojd_proto::{OjdAuthConfig, encode_frame_line};
 use crate::gamepad_router::VirtualPadProfile;
+#[cfg(unix)]
+use session::{OjdSession, open_ojd_session};
 
 const RETRY_COOLDOWN: Duration = Duration::from_secs(2);
-const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(1);
-
-/// Performs a bounded `Challenge` -> `Hello` -> `Welcome` probe (`250 ms`).
-#[must_use]
-pub fn detect_ojd_status(paths: &[PathBuf]) -> GamepadOutputStatus {
-    let Some(sock_path) = paths.iter().find(|p| p.exists()) else {
-        return GamepadOutputStatus::CompanionMissing;
-    };
-    #[cfg(unix)]
-    {
-        let auth = OjdAuthConfig::from_env();
-        let Ok(stream) = std::os::unix::net::UnixStream::connect(sock_path) else {
-            return GamepadOutputStatus::CompanionMissing;
-        };
-        let (st, _) = perform_hello_handshake(&stream, &auth, Duration::from_millis(250));
-        st
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = sock_path;
-        GamepadOutputStatus::KbmFallback
-    }
-}
-
-#[cfg(unix)]
-struct OjdSession {
-    stream: Arc<Mutex<std::os::unix::net::UnixStream>>,
-    alive: Arc<AtomicBool>,
-    profile: VirtualPadProfile,
-    pad_id: u8,
-}
-
-#[cfg(unix)]
-impl OjdSession {
-    fn close(&self) {
-        self.alive.store(false, Ordering::Release);
-        if let Ok(s) = self.stream.lock() {
-            let _ = s.shutdown(std::net::Shutdown::Both);
-        }
-    }
-}
 
 /// `GamepadOutput` wrapper that sends state frames to verified OJD `v1alpha7` sessions
 /// and falls back cleanly to `fallback` when OJD is unavailable or ungranted.
@@ -77,8 +38,11 @@ pub struct OjdGamepadOutput {
     state: Arc<Mutex<GamepadOutputStatus>>,
     auth: Mutex<OjdAuthConfig>,
     last_attempt: Mutex<Option<Instant>>,
+    active_session_id: Arc<AtomicU64>,
+    connecting: Arc<AtomicBool>,
+    socket_override: Option<PathBuf>,
     #[cfg(unix)]
-    session: Mutex<Option<OjdSession>>,
+    session: Arc<Mutex<Option<OjdSession>>>,
     rumble_cb: Arc<Mutex<Option<RumbleCallback>>>,
 }
 
@@ -86,20 +50,48 @@ impl OjdGamepadOutput {
     /// Creates an OJD-backed output with automatic fallback to `fallback`.
     #[must_use]
     pub fn new(fallback: Arc<dyn GamepadOutput>) -> Self {
+        Self::new_inner(fallback, None)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_socket_path(fallback: Arc<dyn GamepadOutput>, path: PathBuf) -> Self {
+        Self::new_inner(fallback, Some(path))
+    }
+
+    fn new_inner(fallback: Arc<dyn GamepadOutput>, socket_override: Option<PathBuf>) -> Self {
+        let socket_exists = socket_override.as_ref().is_some_and(|p| p.exists())
+            || (socket_override.is_none()
+                && candidate_ojd_socket_paths().iter().any(|p| p.exists()));
+        let initial_state = if socket_exists {
+            GamepadOutputStatus::CompanionPermissionRequired
+        } else {
+            GamepadOutputStatus::CompanionMissing
+        };
         Self {
             profile: Mutex::new(VirtualPadProfile::Xbox),
             fallback,
-            state: Arc::new(Mutex::new(GamepadOutputStatus::CompanionMissing)),
+            state: Arc::new(Mutex::new(initial_state)),
             auth: Mutex::new(OjdAuthConfig::from_env()),
             last_attempt: Mutex::new(None),
+            active_session_id: Arc::new(AtomicU64::new(0)),
+            connecting: Arc::new(AtomicBool::new(false)),
+            socket_override,
             #[cfg(unix)]
-            session: Mutex::new(None),
+            session: Arc::new(Mutex::new(None)),
             rumble_cb: Arc::new(Mutex::new(None)),
         }
     }
 
-    /// Updates the emulated virtual controller persona (`xbox`, `ds4`, `dualsense`).
-    /// Reconnects an active feed cleanly so the new persona takes effect immediately.
+    fn find_socket(&self) -> Option<PathBuf> {
+        if let Some(custom) = &self.socket_override {
+            return custom.exists().then(|| custom.clone());
+        }
+        candidate_ojd_socket_paths()
+            .into_iter()
+            .find(|p| p.exists())
+    }
+
+    /// Updates emulated virtual controller persona (`xbox`, `ds4`, `dualsense`).
     pub fn set_profile(&self, profile: VirtualPadProfile) {
         if let Ok(mut g) = self.profile.lock() {
             *g = profile;
@@ -109,6 +101,7 @@ impl OjdGamepadOutput {
             && let Some(prev) = sg.take()
             && prev.profile != profile
         {
+            self.active_session_id.fetch_add(1, Ordering::AcqRel);
             prev.close();
         }
         if let Ok(mut la) = self.last_attempt.lock() {
@@ -116,15 +109,16 @@ impl OjdGamepadOutput {
         }
     }
 
-    /// Updates optional OJD token credentials in memory (never logged or persisted raw).
+    /// Updates optional OJD token credentials in memory (never logged; zeroized on drop).
     pub fn set_token_auth(&self, token_name: Option<String>, token: Option<String>) {
         if let Ok(mut a) = self.auth.lock() {
-            *a = OjdAuthConfig { token_name, token };
+            *a = OjdAuthConfig::new(token_name, token);
         }
         #[cfg(unix)]
         if let Ok(mut sg) = self.session.lock()
             && let Some(prev) = sg.take()
         {
+            self.active_session_id.fetch_add(1, Ordering::AcqRel);
             prev.close();
         }
         if let Ok(mut la) = self.last_attempt.lock() {
@@ -135,8 +129,7 @@ impl OjdGamepadOutput {
     /// Probes OJD immediately with the active in-memory auth config and updates cached status.
     #[must_use]
     pub fn probe_with_current_auth(&self) -> GamepadOutputStatus {
-        let paths = candidate_ojd_socket_paths();
-        let Some(sock) = paths.iter().find(|p| p.exists()) else {
+        let Some(sock) = self.find_socket() else {
             self.set_state(GamepadOutputStatus::CompanionMissing);
             return GamepadOutputStatus::CompanionMissing;
         };
@@ -168,192 +161,109 @@ impl OjdGamepadOutput {
     }
 
     #[cfg(unix)]
-    fn open_session(
-        &self,
-        pad_id: u8,
-        profile: VirtualPadProfile,
-        auth: &OjdAuthConfig,
-    ) -> Option<OjdSession> {
-        use std::io::{BufRead as _, BufReader, Write as _};
-        let paths = candidate_ojd_socket_paths();
-        let Some(sock) = paths.into_iter().find(|p| p.exists()) else {
-            self.set_state(GamepadOutputStatus::CompanionMissing);
-            return None;
-        };
-        let Ok(raw) = std::os::unix::net::UnixStream::connect(&sock) else {
-            self.set_state(GamepadOutputStatus::CompanionMissing);
-            return None;
-        };
-        let (hello_status, err_code) =
-            perform_hello_handshake(&raw, auth, Duration::from_millis(400));
-        if hello_status != GamepadOutputStatus::NativeReady {
-            warn!(
-                subsystem = "gamepad",
-                event = "ojd_hello_rejected",
-                code = err_code.as_deref().unwrap_or("unknown"),
-                "OpenJoystickDriver handshake did not grant Control scope"
-            );
-            self.set_state(hello_status);
-            return None;
-        }
-        let Ok(mut feed_tx) = raw.try_clone() else {
-            self.set_state(GamepadOutputStatus::CompanionPermissionRequired);
-            return None;
-        };
-        let Ok(feed_rx) = raw.try_clone() else {
-            self.set_state(GamepadOutputStatus::CompanionPermissionRequired);
-            return None;
-        };
-        let _ = feed_tx.set_write_timeout(Some(Duration::from_millis(300)));
-        if feed_tx
-            .write_all(encode_feed_request_line(pad_id, profile).as_bytes())
+    fn spawn_connect(&self, pad_id: u8, profile: VirtualPadProfile, auth: OjdAuthConfig) {
+        if self
+            .connecting
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_err()
         {
-            self.set_state(GamepadOutputStatus::CompanionPermissionRequired);
-            return None;
+            return;
         }
-        let mut reader = BufReader::new(feed_rx);
-        let mut feed_reply = String::new();
-        match reader.read_line(&mut feed_reply) {
-            Ok(n) if n > 0 && is_feed_session_line(&feed_reply) => {}
-            _ => {
-                let code = parse_status_code(&feed_reply);
-                warn!(
-                    subsystem = "gamepad",
-                    event = "ojd_feed_rejected",
-                    code = code.as_deref().unwrap_or("unknown"),
-                    "OpenJoystickDriver rejected FeedRequest"
-                );
-                self.set_state(GamepadOutputStatus::CompanionPermissionRequired);
-                return None;
-            }
-        }
-        let _ = raw.set_read_timeout(None);
-        let _ = raw.set_write_timeout(Some(Duration::from_millis(50)));
-        let (stream, alive) = (Arc::new(Mutex::new(raw)), Arc::new(AtomicBool::new(true)));
-
-        let rx_alive = alive.clone();
+        let Some(sock) = self.find_socket() else {
+            self.set_state(GamepadOutputStatus::CompanionMissing);
+            self.connecting.store(false, Ordering::Release);
+            return;
+        };
+        let active_id = self.active_session_id.clone();
+        let sess_slot = self.session.clone();
         let state_ref = self.state.clone();
         let rumble_ref = self.rumble_cb.clone();
-        std::thread::spawn(move || {
-            for line in reader.lines() {
-                let Ok(line) = line else {
-                    if rx_alive.load(Ordering::Acquire) {
-                        warn!(
-                            subsystem = "gamepad",
-                            event = "ojd_reader_error",
-                            "OJD socket read ended"
-                        );
-                    }
-                    break;
-                };
-                if !rx_alive.load(Ordering::Acquire) {
-                    break;
-                }
-                if let Some((lo, hi, dur)) = parse_rumble_command(&line)
-                    && let Ok(cb_g) = rumble_ref.lock()
-                    && let Some(cb) = cb_g.as_ref()
+        let connecting = self.connecting.clone();
+        let _ = std::thread::Builder::new()
+            .name("ojd-connect".to_owned())
+            .spawn(move || {
+                let opened = open_ojd_session(
+                    &sock,
+                    pad_id,
+                    profile,
+                    &auth,
+                    &active_id,
+                    &state_ref,
+                    &rumble_ref,
+                );
+                if let Some(sess) = opened
+                    && let Ok(mut guard) = sess_slot.lock()
+                    && let Some(old) = guard.replace(sess)
                 {
-                    cb(pad_id, lo, hi, dur);
-                } else if let Some(code) = parse_status_code(&line) {
-                    warn!(
-                        subsystem = "gamepad",
-                        event = "ojd_session_closed",
-                        code = code.as_str(),
-                        "OJD closed virtual gamepad feed"
-                    );
-                    break;
+                    old.close();
                 }
-            }
-            rx_alive.store(false, Ordering::Release);
-            if let Ok(mut st) = state_ref.lock() {
-                *st = GamepadOutputStatus::CompanionMissing;
-            }
-        });
-
-        let ka_alive = alive.clone();
-        let ka_stream = stream.clone();
-        std::thread::spawn(move || {
-            use std::io::Write as _;
-            let line = encode_keepalive_line();
-            while ka_alive.load(Ordering::Acquire) {
-                std::thread::sleep(KEEPALIVE_INTERVAL);
-                if !ka_alive.load(Ordering::Acquire) {
-                    break;
-                }
-                if let Ok(mut s) = ka_stream.lock()
-                    && s.write_all(line.as_bytes()).is_err()
-                {
-                    ka_alive.store(false, Ordering::Release);
-                    break;
-                }
-            }
-        });
-
-        info!(
-            subsystem = "gamepad",
-            event = "ojd_feed_ready",
-            "OpenJoystickDriver virtual gamepad session ready"
-        );
-        self.set_state(GamepadOutputStatus::NativeReady);
-        Some(OjdSession {
-            stream,
-            alive,
-            profile,
-            pad_id,
-        })
+                connecting.store(false, Ordering::Release);
+            });
     }
 
     #[cfg(unix)]
-    fn ensure_connected_and_write(&self, frame: GamepadStateFrame) -> bool {
+    fn try_write_active(&self, frame: GamepadStateFrame) -> bool {
         use std::io::Write as _;
         let profile = self.profile.lock().map_or(VirtualPadProfile::Xbox, |g| *g);
         let auth = self
             .auth
             .lock()
             .map_or_else(|_| OjdAuthConfig::default(), |g| g.clone());
-        let Ok(mut guard) = self.session.lock() else {
-            return false;
-        };
-        if let Some(sess) = guard.as_ref()
-            && (!sess.alive.load(Ordering::Acquire)
-                || sess.profile != profile
-                || sess.pad_id != frame.pad_id)
-            && let Some(old) = guard.take()
-        {
-            old.close();
-        }
-        if guard.is_none() {
-            let now = Instant::now();
-            if let Ok(mut la) = self.last_attempt.lock() {
-                if la.is_some_and(|prev| now.duration_since(prev) < RETRY_COOLDOWN) {
-                    return false;
-                }
-                *la = Some(now);
+        let mut need_connect = false;
+        let wrote = if let Ok(mut guard) = self.session.lock() {
+            if let Some(sess) = guard.as_ref()
+                && (!sess.alive.load(Ordering::Acquire)
+                    || sess.profile != profile
+                    || sess.pad_id != frame.pad_id)
+                && let Some(old) = guard.take()
+            {
+                self.active_session_id.fetch_add(1, Ordering::AcqRel);
+                old.close();
             }
-            *guard = self.open_session(frame.pad_id, profile, &auth);
-        }
-        let Some(sess) = guard.as_ref() else {
-            return false;
+            if let Some(sess) = guard.as_ref() {
+                let line = encode_frame_line(frame);
+                if sess
+                    .stream
+                    .lock()
+                    .is_ok_and(|mut s| s.write_all(line.as_bytes()).is_ok())
+                {
+                    true
+                } else {
+                    warn!(
+                        subsystem = "gamepad",
+                        event = "ojd_write_failed",
+                        "OJD write failed"
+                    );
+                    if let Some(old) = guard.take() {
+                        self.active_session_id.fetch_add(1, Ordering::AcqRel);
+                        old.close();
+                    }
+                    self.set_state(GamepadOutputStatus::CompanionMissing);
+                    need_connect = true;
+                    false
+                }
+            } else {
+                need_connect = true;
+                false
+            }
+        } else {
+            false
         };
-        let line = encode_frame_line(frame);
-        if sess
-            .stream
-            .lock()
-            .is_ok_and(|mut s| s.write_all(line.as_bytes()).is_ok())
-        {
-            return true;
+        if need_connect {
+            let now = Instant::now();
+            let allowed = self.last_attempt.lock().is_ok_and(|mut la| {
+                if la.is_some_and(|prev| now.duration_since(prev) < RETRY_COOLDOWN) {
+                    false
+                } else {
+                    *la = Some(now);
+                    true
+                }
+            });
+            if allowed {
+                self.spawn_connect(frame.pad_id, profile, auth);
+            }
         }
-        warn!(
-            subsystem = "gamepad",
-            event = "ojd_write_failed",
-            "OJD write failed"
-        );
-        if let Some(old) = guard.take() {
-            old.close();
-        }
-        self.set_state(GamepadOutputStatus::CompanionMissing);
-        false
+        wrote
     }
 }
 
@@ -370,7 +280,7 @@ impl GamepadOutput for OjdGamepadOutput {
         if cached == GamepadOutputStatus::NativeReady {
             return cached;
         }
-        if !candidate_ojd_socket_paths().iter().any(|p| p.exists()) {
+        if self.find_socket().is_none() {
             self.set_state(GamepadOutputStatus::CompanionMissing);
             return GamepadOutputStatus::CompanionMissing;
         }
@@ -379,12 +289,34 @@ impl GamepadOutput for OjdGamepadOutput {
 
     fn update_state(&self, state: GamepadStateFrame) -> PlatformResult<()> {
         #[cfg(unix)]
-        if self.ensure_connected_and_write(state) {
+        if self.try_write_active(state) {
             return Ok(());
         }
         self.fallback
             .update_state(state)
             .map_err(|err| PlatformError::Io(format!("gamepad fallback failed: {err}")))
+    }
+
+    fn release_all(&self, pad_id: u8) -> PlatformResult<()> {
+        let neutral = GamepadStateFrame {
+            pad_id,
+            seq: 0,
+            buttons: 0,
+            axes: [0; 4],
+            triggers: [0; 2],
+        };
+        #[cfg(unix)]
+        {
+            use std::io::Write as _;
+            if let Ok(guard) = self.session.lock()
+                && let Some(sess) = guard.as_ref()
+                && sess.pad_id == pad_id
+                && let Ok(mut s) = sess.stream.lock()
+            {
+                let _ = s.write_all(encode_frame_line(neutral).as_bytes());
+            }
+        }
+        self.fallback.release_all(pad_id)
     }
 
     fn set_rumble_callback(&self, cb: RumbleCallback) -> PlatformResult<()> {

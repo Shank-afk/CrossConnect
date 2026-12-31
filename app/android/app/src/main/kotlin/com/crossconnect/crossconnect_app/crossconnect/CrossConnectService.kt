@@ -125,7 +125,7 @@ class CrossConnectService : Service() {
         }
         networkMonitor?.stop(); networkMonitor = null
         clipboard?.stopScreenshotObserver(); clipboard = null
-        phase3Host?.stop(); phase3Host = null
+        phase3Host?.stop(joinAudio = false); phase3Host = null
         releaseMulticastLock()
         try {
             lifecycleExecutor.execute { shutdownCore() }
@@ -198,7 +198,7 @@ class CrossConnectService : Service() {
     private fun shutdownCore(onlyIfStopping: Boolean = false) {
         networkMonitor?.stop(); networkMonitor = null
         clipboard?.stopScreenshotObserver(); clipboard = null
-        phase3Host?.stop(); phase3Host = null
+        phase3Host?.stop(joinAudio = true); phase3Host = null
         releaseMulticastLock()
         val shouldStop = synchronized(coreLock) {
             if (!coreStarted || (onlyIfStopping && !stopping)) {
@@ -219,7 +219,7 @@ class CrossConnectService : Service() {
     private fun shutdownCoreAndStop() {
         networkMonitor?.stop(); networkMonitor = null
         clipboard?.stopScreenshotObserver(); clipboard = null
-        phase3Host?.stop(); phase3Host = null
+        phase3Host?.stop(joinAudio = false); phase3Host = null
         releaseMulticastLock()
         try {
             lifecycleExecutor.execute {
@@ -314,12 +314,36 @@ class CrossConnectService : Service() {
             runCatching { nativePushClipboardItem(mime, data, concealed, isScreenshot) }
                 .onFailure { Log.w(TAG, "nativePushClipboardItem threw ${it.javaClass.simpleName}") }
         }
-        fun registerPhase3Native(a: CcAudioHub, g: CcGamepadHub) { if (CrossConnectApplication.ensureNativeLibraryLoaded()) runCatching { nativeRegisterPhase3Bridges(a, g) } }
-        fun unregisterPhase3Native() { if (CrossConnectApplication.ensureNativeLibraryLoaded()) runCatching { nativeUnregisterPhase3Bridges() } }
-        fun pushGamepadStateNative(p: Int, b: Int, lx: Int, ly: Int, rx: Int, ry: Int, lt: Int, rt: Int) { if (CrossConnectApplication.ensureNativeLibraryLoaded()) runCatching { nativePushGamepadState(p, b, lx, ly, rx, ry, lt, rt) } }
-        fun announceGamepadNative(p: Int, c: Boolean, n: String, r: Boolean) { if (CrossConnectApplication.ensureNativeLibraryLoaded()) runCatching { nativeAnnounceGamepad(p, c, n, r) } }
-        fun sendMediaCommandNative(k: Int) { if (CrossConnectApplication.ensureNativeLibraryLoaded()) runCatching { nativeSendMediaCommand(k) } }
-        fun setCallDuckingNative(a: Boolean, p: Int) { if (CrossConnectApplication.ensureNativeLibraryLoaded()) runCatching { nativeSetCallDucking(a, p) } }
+        fun registerPhase3Native(audioHub: CcAudioHub, gamepadHub: CcGamepadHub) {
+            if (CrossConnectApplication.ensureNativeLibraryLoaded()) {
+                runCatching { nativeRegisterPhase3Bridges(audioHub, gamepadHub) }
+            }
+        }
+        fun unregisterPhase3Native() {
+            if (CrossConnectApplication.ensureNativeLibraryLoaded()) {
+                runCatching { nativeUnregisterPhase3Bridges() }
+            }
+        }
+        fun pushGamepadStateNative(padId: Int, buttons: Int, lx: Int, ly: Int, rx: Int, ry: Int, lt: Int, rt: Int) {
+            if (CrossConnectApplication.ensureNativeLibraryLoaded()) {
+                runCatching { nativePushGamepadState(padId, buttons, lx, ly, rx, ry, lt, rt) }
+            }
+        }
+        fun announceGamepadNative(padId: Int, connected: Boolean, name: String, hasRumble: Boolean) {
+            if (CrossConnectApplication.ensureNativeLibraryLoaded()) {
+                runCatching { nativeAnnounceGamepad(padId, connected, name, hasRumble) }
+            }
+        }
+        fun sendMediaCommandNative(keyCode: Int) {
+            if (CrossConnectApplication.ensureNativeLibraryLoaded()) {
+                runCatching { nativeSendMediaCommand(keyCode) }
+            }
+        }
+        fun setCallDuckingNative(active: Boolean, percent: Int) {
+            if (CrossConnectApplication.ensureNativeLibraryLoaded()) {
+                runCatching { nativeSetCallDucking(active, percent) }
+            }
+        }
 
         /**
          * Registers native Keystore/permission shims and bootstrap defaults once

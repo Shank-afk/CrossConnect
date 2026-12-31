@@ -58,10 +58,7 @@ impl CoreRuntime {
         self.gamepad_router
             .set_peer_authorized(peer_id, stored.permissions.allow_audio_gamepad);
         if !stored.permissions.allow_audio_gamepad {
-            if self.audio_router.on_peer_disconnected(peer_id) {
-                crate::audio_ctrl::stop_loopback_if_present();
-            }
-            self.gamepad_router.on_peer_disconnected(peer_id);
+            self.clear_peer_peripheral_state(peer_id);
         }
         self.notify_changed();
         Ok(self.peer_to_dto(stored))

@@ -93,7 +93,7 @@ pub(crate) async fn serve_authenticated_peer(rt: Arc<CoreRuntime>, conn: PeerCon
                     &msg.body
                 && authorize_control_message(&rt.store, peer_id, &msg).is_ok()
             {
-                rt.audio_router.on_route_event(peer_id, ev);
+                rt.audio_router.on_route_event(peer_id, rt.peer_id(), ev);
                 rt.notify_changed();
             }
             continue;
@@ -184,10 +184,7 @@ pub(crate) async fn serve_authenticated_peer(rt: Arc<CoreRuntime>, conn: PeerCon
         }
     }
     rt.kvm_router.on_peer_disconnected(peer_id);
-    if rt.audio_router.on_peer_disconnected(peer_id) {
-        crate::audio_ctrl::stop_loopback_if_present();
-    }
-    rt.gamepad_router.on_peer_disconnected(peer_id);
+    rt.clear_peer_peripheral_state(peer_id);
 }
 
 /// Returns the active Mesh Session ID, opening one immediately if none exists.

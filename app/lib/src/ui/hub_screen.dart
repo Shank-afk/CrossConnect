@@ -1,5 +1,6 @@
 import 'package:crossconnect_app/src/rust/api_types_phase3.dart';
 import 'package:crossconnect_app/src/state/models.dart';
+import 'package:crossconnect_app/src/state/ojd_channel.dart';
 import 'package:crossconnect_app/src/state/phase3_client.dart';
 import 'package:crossconnect_app/src/ui/widgets/audio_hub_card.dart';
 import 'package:crossconnect_app/src/ui/widgets/gamepad_hub_card.dart';
@@ -31,7 +32,22 @@ class _HubScreenState extends State<HubScreen> {
   @override
   void didUpdateWidget(covariant HubScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.snapshot != widget.snapshot) {
+    final oldSnap = oldWidget.snapshot;
+    final newSnap = widget.snapshot;
+    final changed =
+        oldSnap.local.osKind != newSnap.local.osKind ||
+        oldSnap.local.displayName != newSnap.local.displayName ||
+        oldSnap.paired.length != newSnap.paired.length ||
+        oldSnap.paired.any((p) {
+          final match = newSnap.paired
+              .where((n) => n.peerIdHex == p.peerIdHex)
+              .firstOrNull;
+          return match == null ||
+              match.state != p.state ||
+              match.permissions.allowAudioGamepad !=
+                  p.permissions.allowAudioGamepad;
+        });
+    if (changed) {
       _load();
     }
   }
@@ -60,20 +76,12 @@ class _HubScreenState extends State<HubScreen> {
         .where((t) => t.id == target.id ? selected : t.selected)
         .map((t) => t.id)
         .toList();
-    try {
-      final updated = await widget.client.setAudioOutputs(
+    await _runAudio(
+      () => widget.client.setAudioOutputs(
         localEnabled: nextLocal,
         targetPeerHexes: nextPeers,
-      );
-      if (mounted) {
-        setState(() {
-          _audio = updated;
-          _error = null;
-        });
-      }
-    } catch (err) {
-      if (mounted) setState(() => _error = '$err');
-    }
+      ),
+    );
   }
 
   Future<void> _runAudio(Future<AudioHubStatusDto> Function() op) async {
@@ -169,6 +177,7 @@ class _HubScreenState extends State<HubScreen> {
               else if (audio != null && gp != null) ...[
                 AudioHubCard(
                   status: audio,
+                  isAndroidReceiver: widget.snapshot.local.osKind == .android,
                   onToggleOutput: _toggleOutput,
                   onChangeSyncDelay: (ms) =>
                       _runAudio(() => widget.client.setAudioSyncDelay(ms)),
@@ -194,6 +203,9 @@ class _HubScreenState extends State<HubScreen> {
                   status: gp,
                   isAndroidSender: widget.snapshot.local.osKind == .android,
                   isMacHost: widget.snapshot.local.osKind == .macos,
+                  onSaveOjdToken: (name, token) =>
+                      OjdAuthChannel.saveToken(name: name, token: token),
+                  onClearOjdToken: OjdAuthChannel.clearToken,
                   onSelectProfile: (p) =>
                       _runGamepad(() => widget.client.setGamepadProfile(p)),
                   onSelectKbmPreset: (p) =>

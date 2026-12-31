@@ -212,22 +212,46 @@ impl GamepadRouter {
                 },
             );
         } else {
-            g.pads.remove(&(peer_id, pad_id));
+            let removed = g.pads.remove(&(peer_id, pad_id)).is_some();
             g.last_seq.remove(&(peer_id, pad_id));
+            drop(g);
+            if removed && let Some(out) = HostShimRegistry::global().gamepad_output() {
+                let _ = out.release_all(pad_id);
+            }
         }
     }
 
-    /// Removes all pads associated with a disconnected peer.
+    /// Removes all pads associated with a disconnected peer and releases held inputs.
     pub fn on_peer_disconnected(&self, peer_id: PeerId) {
-        if let Ok(mut g) = self.inner.lock() {
+        let removed_pads: Vec<u8> = if let Ok(mut g) = self.inner.lock() {
+            let ids: Vec<u8> = g
+                .pads
+                .keys()
+                .filter(|(pid, _)| *pid == peer_id)
+                .map(|(_, pad)| *pad)
+                .collect();
             g.pads.retain(|(pid, _), _| *pid != peer_id);
             g.last_seq.retain(|(pid, _), _| *pid != peer_id);
             g.last_rumble_at.retain(|(pid, _), _| *pid != peer_id);
+            ids
+        } else {
+            Vec::new()
+        };
+        if !removed_pads.is_empty()
+            && let Some(out) = HostShimRegistry::global().gamepad_output()
+        {
+            for pad_id in removed_pads {
+                let _ = out.release_all(pad_id);
+            }
         }
     }
 
     /// Guards out-of-order wrapping `u16` sequence numbers and forwards immediately to `GamepadOutput`.
     pub fn on_remote_state(&self, peer_id: PeerId, dg: GamepadStateDatagram) -> bool {
+        let out_opt = HostShimRegistry::global().gamepad_output();
+        let using_kbm = out_opt
+            .as_ref()
+            .is_none_or(|o| o.status() != GamepadOutputStatus::NativeReady);
         let (accepted, added_pad) = {
             let Ok(mut g) = self.inner.lock() else {
                 return false;
@@ -249,13 +273,14 @@ impl GamepadRouter {
                         pad_id: dg.pad_id,
                         name: format!("Remote Controller {}", u16::from(dg.pad_id) + 1),
                         has_rumble: true,
-                        using_kbm_fallback: false,
+                        using_kbm_fallback: using_kbm,
                     },
                 );
             }
             (true, added)
         };
-        if accepted && let Some(out) = HostShimRegistry::global().gamepad_output() {
+        if accepted && let Some(out) = out_opt {
+            crate::ffi_bridge_phase3::note_pad_owner(dg.pad_id, peer_id);
             let _ = out.update_state(GamepadStateFrame {
                 pad_id: dg.pad_id,
                 seq: dg.seq,

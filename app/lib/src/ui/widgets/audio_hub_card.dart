@@ -13,6 +13,7 @@ class AudioHubCard extends StatefulWidget {
     required this.onChangePeerTrim,
     required this.onTogglePin,
     required this.onMediaCommand,
+    this.isAndroidReceiver = false,
   });
 
   final AudioHubStatusDto status;
@@ -22,6 +23,7 @@ class AudioHubCard extends StatefulWidget {
   final void Function(String peerIdHex, int trimMs) onChangePeerTrim;
   final void Function(String? peerIdHex, bool pinned) onTogglePin;
   final ValueChanged<String> onMediaCommand;
+  final bool isAndroidReceiver;
 
   @override
   State<AudioHubCard> createState() => _AudioHubCardState();
@@ -36,9 +38,7 @@ class _AudioHubCardState extends State<AudioHubCard> {
     final status = widget.status;
     final textTheme = Theme.of(context).textTheme;
     final hasRemoteTargets = status.targets.any((t) => !t.isLocal);
-    final isAndroidReceiver = status.targets.any(
-      (t) => t.isLocal && t.osKind == 'android',
-    );
+    final isAndroidReceiver = widget.isAndroidReceiver;
     final activeSource = status.activeSourcePeerHex;
     final shownDelay = (_draggingSyncMs ?? status.syncDelayMs.toDouble()).clamp(
       60.0,
@@ -150,20 +150,27 @@ class _AudioHubCardState extends State<AudioHubCard> {
               crossAxisAlignment: .center,
               children: [
                 if (activeSource != null)
-                  FilterChip(
-                    avatar: ExcludeSemantics(
-                      child: Icon(
-                        status.pinned
-                            ? Icons.push_pin
-                            : Icons.push_pin_outlined,
-                        size: 16,
+                  Semantics(
+                    button: true,
+                    toggled: status.pinned,
+                    label: status.pinned
+                        ? 'Unpin active audio source'
+                        : 'Pin active audio source',
+                    child: FilterChip(
+                      avatar: ExcludeSemantics(
+                        child: Icon(
+                          status.pinned
+                              ? Icons.push_pin
+                              : Icons.push_pin_outlined,
+                          size: 16,
+                        ),
                       ),
+                      label: Text(
+                        status.pinned ? 'Source pinned' : 'Pin active source',
+                      ),
+                      selected: status.pinned,
+                      onSelected: (v) => widget.onTogglePin(activeSource, v),
                     ),
-                    label: Text(
-                      status.pinned ? 'Source pinned' : 'Pin active source',
-                    ),
-                    selected: status.pinned,
-                    onSelected: (v) => widget.onTogglePin(activeSource, v),
                   ),
                 IconButton(
                   tooltip: 'Previous track',
@@ -232,17 +239,22 @@ class _OutputTargetTile extends StatelessWidget {
     return Column(
       crossAxisAlignment: .stretch,
       children: [
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          secondary: ExcludeSemantics(
-            child: Icon(target.isLocal ? Icons.speaker : Icons.headphones),
+        Semantics(
+          toggled: target.selected,
+          enabled: canSelect,
+          label: 'Audio output ${target.label}',
+          child: SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            secondary: ExcludeSemantics(
+              child: Icon(target.isLocal ? Icons.speaker : Icons.headphones),
+            ),
+            title: Text(target.label, softWrap: true),
+            subtitle: metrics.isEmpty
+                ? null
+                : Text(metrics.join(' · '), softWrap: true),
+            value: target.selected,
+            onChanged: canSelect ? onToggle : null,
           ),
-          title: Text(target.label, softWrap: true),
-          subtitle: metrics.isEmpty
-              ? null
-              : Text(metrics.join(' · '), softWrap: true),
-          value: target.selected,
-          onChanged: canSelect ? onToggle : null,
         ),
         if (!target.isLocal && target.selected) ...[
           Padding(

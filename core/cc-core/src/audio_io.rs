@@ -15,7 +15,7 @@ use crate::audio_codec::{
     AUDIO_SAMPLE_RATE, AudioDecoder, AudioEncoder, bytes_le_to_i16,
 };
 use crate::audio_ctrl::expand_u32_ms_to_us;
-use crate::audio_jitter::PlayoutAction;
+use crate::audio_jitter::{PlayoutAction, apply_drift_correction};
 use crate::audio_router::AudioRouter;
 
 static TX_FRAMES: AtomicU64 = AtomicU64::new(0);
@@ -23,13 +23,14 @@ static TX_ERRS: AtomicU64 = AtomicU64::new(0);
 static RX_FRAMES: AtomicU64 = AtomicU64::new(0);
 static RX_WRITE_ERRS: AtomicU64 = AtomicU64::new(0);
 static NEXT_OUT_START_RETRY_US: AtomicU64 = AtomicU64::new(0);
+const DRIFT_HYSTERESIS_FRAMES: u32 = 50;
 
 impl AudioRouter {
     /// Encodes `48 kHz` stereo little-endian PCM once and fans out `OPUS_AUDIO` datagrams.
     pub fn on_captured_pcm(
         &self,
         pcm_le_bytes: &[u8],
-        resolve_conn: impl Fn(PeerId) -> Option<PeerConnection>,
+        mut resolve_conn: impl FnMut(PeerId) -> Option<PeerConnection>,
     ) {
         let mut temp_i16 = Vec::new();
         bytes_le_to_i16(pcm_le_bytes, &mut temp_i16);
@@ -99,9 +100,15 @@ impl AudioRouter {
             }
             let n = TX_FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
             if n == 1 || n.is_multiple_of(50) {
+                let first_peer = targets
+                    .first()
+                    .copied()
+                    .map(PeerId::short_hex)
+                    .unwrap_or_default();
                 debug!(
                     subsystem = "audio",
                     event = "audio_tx_stats",
+                    peer_id = first_peer.as_str(),
                     tx_frames = n,
                     tx_errs = TX_ERRS.load(Ordering::Relaxed),
                     targets = targets.len() as u64,
@@ -125,25 +132,33 @@ impl AudioRouter {
             if g.pinned && g.active_source.is_some() && g.active_source != Some(peer_id) {
                 return;
             }
+            let now_us = now_unix_us();
+            let peer_short = peer_id.short_hex();
             g.active_source = Some(peer_id);
+            g.last_rx_packet_us = now_us;
             let need_start = !g.playing_rx;
             g.playing_rx = true;
             if g.decoder.is_none() {
                 match AudioDecoder::new() {
                     Ok(dec) => g.decoder = Some(dec),
                     Err(err) => {
-                        warn!(subsystem = "audio", event = "opus_dec_init_failed", "{err}");
+                        g.playing_rx = false;
+                        warn!(
+                            subsystem = "audio",
+                            event = "opus_dec_init_failed",
+                            peer_id = peer_short.as_str(),
+                            "{err}"
+                        );
                         return;
                     }
                 }
             }
             g.jitter.push(dg.stream_id, dg.seq, dg.pts_ms, dg.payload);
-            let (now_us, sync_delay, trim_ms) = (now_unix_us(), g.rx_sync_delay_ms, g.rx_trim_ms);
+            let (sync_delay, trim_ms) = (g.rx_sync_delay_ms, g.rx_trim_ms);
             let clock = g.peer_clocks.get(&peer_id).cloned();
             let offset_ms = clock.as_ref().and_then(|c| c.best_offset_ms()).unwrap_or(0);
             let mut scratch = std::mem::take(&mut g.decode_scratch);
-            let mut frames = Vec::new();
-            let mut last_play_at = 0u64;
+            let mut frames: Vec<(Vec<i16>, u64)> = Vec::new();
             let frame_us = u64::from(AUDIO_FRAME_MS) * 1_000;
             loop {
                 match g.jitter.pop_next() {
@@ -156,23 +171,45 @@ impl AudioRouter {
                                 .as_ref()
                                 .map_or(0, |c| c.target_local_play_us(pts_us, sync_delay, trim_ms));
                             if play_at > 0 {
-                                last_play_at = play_at;
+                                g.last_play_at_us = play_at;
                             }
-                            frames.push((scratch[..n].to_vec(), play_at));
+                            let mut pcm = scratch[..n].to_vec();
+                            if play_at > 0 {
+                                let skew_us = (i128::from(now_us) - i128::from(play_at)) as i64;
+                                if skew_us.abs() > 8_000 && skew_us.abs() < 100_000 {
+                                    g.drift_skew_frames = g.drift_skew_frames.saturating_add(1);
+                                    if g.drift_skew_frames >= DRIFT_HYSTERESIS_FRAMES {
+                                        g.drift_skew_frames = 0;
+                                        apply_drift_correction(&mut pcm, skew_us, AUDIO_CHANNELS);
+                                    }
+                                } else {
+                                    g.drift_skew_frames = 0;
+                                }
+                            }
+                            frames.push((pcm, play_at));
                         }
                     }
                     PlayoutAction::ConcealLoss { .. } => {
                         if let Some(dec) = g.decoder.as_mut()
                             && let Ok(n) = dec.conceal_loss(&mut scratch)
                         {
-                            let plc_play_at = if last_play_at > 0 {
-                                last_play_at = last_play_at.saturating_add(frame_us);
-                                last_play_at
+                            let plc_play_at = if g.last_play_at_us > 0 {
+                                g.last_play_at_us = g.last_play_at_us.saturating_add(frame_us);
+                                g.last_play_at_us
                             } else {
                                 0
                             };
                             frames.push((scratch[..n].to_vec(), plc_play_at));
                         }
+                    }
+                    PlayoutAction::Silence => {
+                        let plc_play_at = if g.last_play_at_us > 0 {
+                            g.last_play_at_us = g.last_play_at_us.saturating_add(frame_us);
+                            g.last_play_at_us
+                        } else {
+                            0
+                        };
+                        frames.push((vec![0i16; AUDIO_FRAME_I16_LEN], plc_play_at));
                     }
                     PlayoutAction::Wait => break,
                 }
@@ -180,6 +217,7 @@ impl AudioRouter {
             g.decode_scratch = scratch;
             (need_start, frames, offset_ms, now_us)
         };
+        let peer_short = peer_id.short_hex();
         let channels = u8::try_from(AUDIO_CHANNELS).unwrap_or(2);
         if need_start {
             let retry_after = NEXT_OUT_START_RETRY_US.load(Ordering::Relaxed);
@@ -197,16 +235,28 @@ impl AudioRouter {
                 warn!(
                     subsystem = "audio",
                     event = "audio_out_start_failed",
+                    peer_id = peer_short.as_str(),
                     "{err}"
                 );
+                return;
+            }
+            // Guard against concurrent peer disconnect while `out.start()` was in flight.
+            let still_playing = self
+                .inner
+                .lock()
+                .is_ok_and(|g| g.playing_rx && g.active_source == Some(peer_id));
+            if !still_playing {
+                let _ = out.stop();
                 return;
             }
             NEXT_OUT_START_RETRY_US.store(0, Ordering::Relaxed);
             info!(
                 subsystem = "audio",
                 event = "audio_playback_started",
+                peer_id = peer_short.as_str(),
                 "started remote PCM audio playback"
             );
+            crate::audio_ctrl::spawn_rx_idle_watchdog();
         }
         let mut last_err: Option<String> = None;
         for (pcm, play_at_us) in decoded_frames {
@@ -225,6 +275,7 @@ impl AudioRouter {
                 debug!(
                     subsystem = "audio",
                     event = "audio_rx_stats",
+                    peer_id = peer_short.as_str(),
                     rx_frames = n,
                     write_errs = RX_WRITE_ERRS.load(Ordering::Relaxed),
                     peak_i16 = u64::from(peak),

@@ -348,8 +348,21 @@ pub trait GamepadOutput: Send + Sync {
     fn supports_native_virtual_pad(&self) -> bool;
     /// Returns current readiness state (used by UI setup prompts).
     fn status(&self) -> GamepadOutputStatus;
+    /// Returns canonical mode label (`ojd_ready`, `ojd_missing`, `ojd_permission_required`, `kbm_fallback`).
+    fn mode_label(&self) -> &'static str {
+        match self.status() {
+            GamepadOutputStatus::NativeReady => "ojd_ready",
+            GamepadOutputStatus::CompanionMissing => "ojd_missing",
+            GamepadOutputStatus::CompanionPermissionRequired => "ojd_permission_required",
+            GamepadOutputStatus::KbmFallback => "kbm_fallback",
+        }
+    }
     /// Updates virtual controller state.
     fn update_state(&self, state: GamepadStateFrame) -> PlatformResult<()>;
+    /// Releases all held virtual buttons/keys/triggers for `pad_id` (disconnect safety).
+    fn release_all(&self, _pad_id: u8) -> PlatformResult<()> {
+        Ok(())
+    }
     /// Registers a callback for game-generated rumble events.
     fn set_rumble_callback(&self, cb: RumbleCallback) -> PlatformResult<()>;
 }

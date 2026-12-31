@@ -28,9 +28,14 @@ pub enum PlayoutAction {
         /// Expected sequence number skipped.
         seq: u16,
     },
+    /// Prolonged stall reached; emit silence to avoid repeating stale audio.
+    Silence,
     /// Buffer empty or waiting for initial prefill.
     Wait,
 }
+
+/// Consecutive empty pops before emitting explicit silence (guards prolonged stalls).
+const STALL_SILENCE_THRESHOLD: u32 = 3;
 
 /// Small bounded reorder/jitter buffer for one incoming `OPUS_AUDIO` stream.
 #[derive(Debug, Default)]
@@ -41,6 +46,7 @@ pub struct AudioJitterBuffer {
     packets: BTreeMap<u64, QueuedAudioPacket>,
     min_prefill: usize,
     primed: bool,
+    empty_pops: u32,
 }
 
 impl AudioJitterBuffer {
@@ -54,6 +60,7 @@ impl AudioJitterBuffer {
             packets: BTreeMap::new(),
             min_prefill: if min_prefill == 0 { 1 } else { min_prefill },
             primed: false,
+            empty_pops: 0,
         }
     }
 
@@ -64,6 +71,7 @@ impl AudioJitterBuffer {
         self.unwrapped_expected = 0;
         self.packets.clear();
         self.primed = false;
+        self.empty_pops = 0;
     }
 
     /// Inserts an incoming packet, discarding duplicates or late frames behind `expected_seq`.
@@ -116,14 +124,21 @@ impl AudioJitterBuffer {
         if let Some(pkt) = self.packets.remove(&self.unwrapped_expected) {
             self.unwrapped_expected = self.unwrapped_expected.saturating_add(1);
             self.expected_seq = Some(expected.wrapping_add(1));
+            self.empty_pops = 0;
             return PlayoutAction::Packet(pkt);
         }
         if self.packets.is_empty() {
-            // Stall/underrun: re-prime before resuming so jitter absorbs the blip.
+            // Stall/underrun: re-prime before resuming; emit silence on prolonged stalls.
             self.primed = false;
+            self.empty_pops = self.empty_pops.saturating_add(1);
+            if self.empty_pops >= STALL_SILENCE_THRESHOLD {
+                self.empty_pops = 0;
+                return PlayoutAction::Silence;
+            }
             return PlayoutAction::Wait;
         }
         // Future packet is already buffered — conceal this missing slot and advance.
+        self.empty_pops = 0;
         self.unwrapped_expected = self.unwrapped_expected.saturating_add(1);
         self.expected_seq = Some(expected.wrapping_add(1));
         PlayoutAction::ConcealLoss { seq: expected }
@@ -148,20 +163,33 @@ pub const fn wrapping_seq_delta(seq: u16, base: u16) -> i32 {
     seq.wrapping_sub(base) as i16 as i32
 }
 
-/// Gently trims or duplicates one stereo sample pair (`2` `i16` values) when sustained
-/// clock skew exceeds `±8 ms` (keeps speakers aligned across long sessions without pops).
+/// Gently removes or duplicates one interleaved frame at the minimum-energy zero-crossing
+/// when sustained clock skew exceeds `±8 ms` (prevents pops/clicks across long sessions).
 pub fn apply_drift_correction(pcm: &mut Vec<i16>, skew_us: i64, channels: usize) {
-    if channels == 0 || pcm.len() < channels * 2 {
+    if channels == 0 || pcm.len() < channels * 2 || skew_us.abs() <= 8_000 {
         return;
     }
+    let frames = pcm.len() / channels;
+    // Choose the sample frame closest to zero across all channels (preferring second half
+    // to minimize audible transient shift at the start of a packet).
+    let search_start = frames / 2;
+    let best_frame = (search_start..frames)
+        .min_by_key(|&f| {
+            let base = f * channels;
+            pcm[base..base + channels]
+                .iter()
+                .map(|s| i32::from(s.unsigned_abs()))
+                .sum::<i32>()
+        })
+        .unwrap_or(frames - 1);
+    let idx = best_frame * channels;
     if skew_us > 8_000 {
-        // Receiver is late: drop 1 sample frame to catch up gradually.
-        pcm.truncate(pcm.len() - channels);
-    } else if skew_us < -8_000 {
-        // Receiver is early: repeat last sample frame to slow slightly.
-        let start = pcm.len() - channels;
-        let tail: Vec<i16> = pcm[start..].to_vec();
-        pcm.extend_from_slice(&tail);
+        // Receiver is late: drop 1 quiet frame to catch up gradually.
+        pcm.drain(idx..idx + channels);
+    } else {
+        // Receiver is early: duplicate 1 quiet frame to slow slightly.
+        let sample = pcm[idx..idx + channels].to_vec();
+        pcm.splice(idx..idx, sample);
     }
 }
 
@@ -208,11 +236,12 @@ mod tests {
     }
 
     #[test]
-    fn drift_correction_adjusts_one_frame_at_a_time() {
-        let mut pcm = vec![10, 20, 30, 40, 50, 60];
+    fn drift_correction_adjusts_one_frame_at_zero_crossing() {
+        let mut pcm = vec![1000, -1000, 500, -500, 1, -1, 800, -800];
         apply_drift_correction(&mut pcm, 12_000, 2);
-        assert_eq!(pcm.len(), 4);
-        apply_drift_correction(&mut pcm, -12_000, 2);
-        assert_eq!(pcm.len(), 6);
+        assert_eq!(pcm, vec![1000, -1000, 500, -500, 800, -800]);
+        let mut pcm2 = vec![1000, -1000, 500, -500, 2, -2, 800, -800];
+        apply_drift_correction(&mut pcm2, -12_000, 2);
+        assert_eq!(pcm2, vec![1000, -1000, 500, -500, 2, -2, 2, -2, 800, -800]);
     }
 }

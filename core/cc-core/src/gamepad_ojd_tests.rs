@@ -18,6 +18,14 @@ fn encodes_v1alpha7_frame_personas_proof_and_rumble() {
         "DualSenseCompatible"
     );
 
+    let auth = OjdAuthConfig::new(
+        Some("CrossConnect".to_owned()),
+        Some("super-secret".to_owned()),
+    );
+    let dbg = format!("{auth:?}");
+    assert!(!dbg.contains("super-secret"));
+    assert!(dbg.contains("[redacted]"));
+
     let proof = compute_token_proof("secret-token", "nonce-123");
     assert_eq!(proof.len(), 64);
     assert!(
@@ -60,7 +68,7 @@ fn encodes_v1alpha7_frame_personas_proof_and_rumble() {
 
 #[cfg(unix)]
 #[test]
-fn completes_challenge_hello_welcome_feed_and_rumble_against_mock_ojd() {
+fn ojd_output_connects_streams_frames_forwards_rumble_and_guards_stale_reader() {
     use std::io::{BufRead as _, BufReader, Write as _};
     use std::os::unix::net::UnixListener;
     use std::sync::mpsc;
@@ -74,7 +82,7 @@ fn completes_challenge_hello_welcome_feed_and_rumble_against_mock_ojd() {
             GamepadOutputStatus::KbmFallback
         }
         fn update_state(&self, _state: GamepadStateFrame) -> PlatformResult<()> {
-            panic!("fallback must not run when OJD session succeeds")
+            Ok(())
         }
         fn set_rumble_callback(&self, _cb: RumbleCallback) -> PlatformResult<()> {
             Ok(())
@@ -118,56 +126,50 @@ fn completes_challenge_hello_welcome_feed_and_rumble_against_mock_ojd() {
         let _ = s.write_all(
             b"{\"apiVersion\":\"openjoystickdriver/v1alpha7\",\"kind\":\"FeedSession\",\"as\":\"SDLCompatible\"}\n",
         );
-        line.clear();
-        let _ = r.read_line(&mut line);
-        assert!(line.contains("\"kind\":\"Frame\""));
         let _ = s.write_all(
             b"{\"apiVersion\":\"openjoystickdriver/v1alpha7\",\"kind\":\"RumbleCommand\",\"type\":\"SetRumble\",\"intensities\":{\"lowFrequency\":25000,\"highFrequency\":5000,\"leftTrigger\":0,\"rightTrigger\":0,\"leftHaptic\":0,\"rightHaptic\":0},\"durationMilliseconds\":120}\n",
         );
+        line.clear();
+        let _ = r.read_line(&mut line);
+        assert!(line.contains("\"kind\":\"Frame\""));
         std::thread::sleep(Duration::from_millis(80));
     });
 
-    // Directly test `open_session` via custom path helper by invoking the mock socket handshake.
-    let auth = OjdAuthConfig {
-        token_name: Some("CrossConnect".to_owned()),
-        token: Some("my-tok".to_owned()),
-    };
     let (tx, rx) = mpsc::channel();
-    let out = OjdGamepadOutput::new(Arc::new(DummyFallback));
+    let out = OjdGamepadOutput::with_socket_path(Arc::new(DummyFallback), sock_path.clone());
+    assert_eq!(
+        out.status(),
+        GamepadOutputStatus::CompanionPermissionRequired
+    );
     let _ = out.set_rumble_callback(Box::new(move |pad, lo, hi, dur| {
         let _ = tx.send((pad, lo, hi, dur));
     }));
-    out.set_token_auth(auth.token_name.clone(), auth.token.clone());
+    out.set_token_auth(Some("CrossConnect".to_owned()), Some("my-tok".to_owned()));
 
-    let Ok(raw) = std::os::unix::net::UnixStream::connect(&sock_path) else {
-        panic!("connect mock socket");
-    };
-    let (st, code) = perform_hello_handshake(&raw, &auth, Duration::from_millis(300));
-    assert_eq!(st, GamepadOutputStatus::NativeReady, "code={code:?}");
-    let _ = raw.set_write_timeout(Some(Duration::from_millis(300)));
-    let Ok(mut tx_s) = raw.try_clone() else {
-        panic!("clone");
-    };
-    let _ = tx_s.write_all(encode_feed_request_line(0, VirtualPadProfile::Xbox).as_bytes());
-    let Ok(rx_s) = raw.try_clone() else {
-        panic!("clone rx");
-    };
-    let mut br = std::io::BufReader::new(rx_s);
-    let mut reply = String::new();
-    let _ = br.read_line(&mut reply);
-    assert!(is_feed_session_line(&reply));
-    let frame_line = encode_frame_line(GamepadStateFrame {
+    let frame = GamepadStateFrame {
         pad_id: 0,
         seq: 1,
         buttons: 1,
         axes: [0; 4],
         triggers: [0; 2],
-    });
-    let _ = tx_s.write_all(frame_line.as_bytes());
-    reply.clear();
-    let _ = br.read_line(&mut reply);
-    assert_eq!(parse_rumble_command(&reply), Some((25_000, 5_000, 120)));
-    drop(rx);
+    };
+    // First call kicks off async `ojd-connect` without blocking caller.
+    let _ = out.update_state(frame);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while out.status() != GamepadOutputStatus::NativeReady && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(out.status(), GamepadOutputStatus::NativeReady);
+    assert_eq!(out.mode_label(), "ojd_ready");
+    assert!(out.update_state(frame).is_ok());
+
+    let got = rx.recv_timeout(Duration::from_secs(1));
+    assert_eq!(got.ok(), Some((0, 25_000, 5_000, 120)));
+
+    // Simulate a newer session id before releasing old reader thread so it cannot clobber status.
+    out.active_session_id.fetch_add(1, Ordering::AcqRel);
     let _ = srv.join();
+    std::thread::sleep(Duration::from_millis(30));
+    assert_eq!(out.status(), GamepadOutputStatus::NativeReady);
     let _ = std::fs::remove_file(&sock_path);
 }

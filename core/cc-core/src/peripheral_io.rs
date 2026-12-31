@@ -47,9 +47,14 @@ pub(crate) async fn handle_incoming_peripheral_stream(
             }
             Some(peripheral_control_message::Body::GamepadRumble(r)) => {
                 let pad_id = u8::try_from(r.pad_id).unwrap_or(0);
-                if let Some(dur) = rt
-                    .gamepad_router
-                    .allow_rumble(peer_id, pad_id, r.duration_ms)
+                let is_stop = r.low_freq_0_65535 == 0 && r.high_freq_0_65535 == 0;
+                let allowed_dur = if is_stop {
+                    Some(0)
+                } else {
+                    rt.gamepad_router
+                        .allow_rumble(peer_id, pad_id, r.duration_ms)
+                };
+                if let Some(dur) = allowed_dur
                     && let Some(gp) = HostShimRegistry::global().gamepad_input()
                 {
                     let _ = gp.set_rumble(
@@ -123,9 +128,42 @@ pub(crate) async fn send_media_command(
     )
     .await
     .map_err(|err| {
-        warn!(subsystem = "audio", event = "media_cmd_failed", "{err}");
+        let pid_short = source.short_hex();
+        warn!(
+            subsystem = "audio",
+            event = "media_cmd_failed",
+            peer_id = pid_short.as_str(),
+            "{err}"
+        );
         err
     })
+}
+
+/// Forwards Android `CallDuckingState` to the active audio source so Mac UI reflects ducking.
+#[cfg(target_os = "android")]
+pub(crate) async fn send_call_ducking(
+    rt: &Arc<CoreRuntime>,
+    active: bool,
+    percent: u8,
+) -> Result<(), String> {
+    let Some(source) = rt.audio_router.snapshot().active_source else {
+        return Ok(());
+    };
+    let Some(conn) = rt.get_live_conn_public(source) else {
+        return Ok(());
+    };
+    send_peripheral_msg(
+        &conn,
+        PeripheralControlMessage {
+            body: Some(peripheral_control_message::Body::CallDucking(
+                proto::CallDuckingState {
+                    active,
+                    duck_percent: u32::from(percent.min(100)),
+                },
+            )),
+        },
+    )
+    .await
 }
 
 const fn map_media_key(key: proto::media_session_command::Key) -> Option<MediaKey> {

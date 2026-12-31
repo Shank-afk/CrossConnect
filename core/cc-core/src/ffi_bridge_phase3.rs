@@ -2,6 +2,7 @@
 //!
 //! All PCM frames, media key events, and gamepad states bypass Dart completely.
 
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -9,6 +10,7 @@ use cc_platform::{
     AudioLoopback, GamepadOutput, GamepadOutputStatus, GamepadStateFrame, HostShimRegistry,
     MediaKey, MediaKeySink, PcmCallback, PlatformError, PlatformResult, RumbleCallback,
 };
+use cc_protocol::identity::PeerId;
 
 use crate::gamepad_ojd::OjdGamepadOutput;
 use crate::gamepad_router::{KbmPreset, VirtualPadProfile};
@@ -34,6 +36,25 @@ pub type KbmPresetFn = extern "C" fn(ctx: *mut c_void, preset_id: u8) -> i32;
 static LOOPBACK_CB: OnceLock<Mutex<Option<PcmCallback>>> = OnceLock::new();
 static OJD_OUTPUT: OnceLock<Arc<OjdGamepadOutput>> = OnceLock::new();
 static KBM_PRESET_HOOK: OnceLock<(KbmPresetFn, usize)> = OnceLock::new();
+static PAD_OWNERS: OnceLock<Mutex<HashMap<u8, PeerId>>> = OnceLock::new();
+
+pub(crate) fn note_pad_owner(pad_id: u8, peer_id: PeerId) {
+    if let Ok(mut g) = PAD_OWNERS.get_or_init(|| Mutex::new(HashMap::new())).lock() {
+        g.insert(pad_id, peer_id);
+    }
+}
+
+fn c_str_trimmed(ptr: *const std::ffi::c_char) -> Option<String> {
+    if ptr.is_null() {
+        return None;
+    }
+    unsafe { std::ffi::CStr::from_ptr(ptr) }
+        .to_str()
+        .ok()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
 
 pub(crate) fn set_ojd_profile(profile: VirtualPadProfile) {
     if let Some(ojd) = OJD_OUTPUT.get() {
@@ -54,27 +75,7 @@ pub unsafe extern "C" fn cc_platform_set_ojd_token(
     let Some(ojd) = OJD_OUTPUT.get() else {
         return 1;
     };
-    let name = if name_ptr.is_null() {
-        None
-    } else {
-        unsafe { std::ffi::CStr::from_ptr(name_ptr) }
-            .to_str()
-            .ok()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-    };
-    let token = if token_ptr.is_null() {
-        None
-    } else {
-        unsafe { std::ffi::CStr::from_ptr(token_ptr) }
-            .to_str()
-            .ok()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-    };
-    ojd.set_token_auth(name, token);
+    ojd.set_token_auth(c_str_trimmed(name_ptr), c_str_trimmed(token_ptr));
     match ojd.probe_with_current_auth() {
         GamepadOutputStatus::NativeReady => 0,
         GamepadOutputStatus::CompanionMissing => 1,
@@ -174,6 +175,16 @@ impl GamepadOutput for CKbmGamepadOutput {
         map_rc(rc, "kbm_gamepad_update")
     }
 
+    fn release_all(&self, pad_id: u8) -> PlatformResult<()> {
+        self.update_state(GamepadStateFrame {
+            pad_id,
+            seq: 0,
+            buttons: 0,
+            axes: [0; 4],
+            triggers: [0; 2],
+        })
+    }
+
     fn set_rumble_callback(&self, _cb: RumbleCallback) -> PlatformResult<()> {
         Ok(())
     }
@@ -254,18 +265,25 @@ pub unsafe extern "C" fn cc_platform_register_gamepad_kbm(
     let ojd = Arc::new(OjdGamepadOutput::new(fallback));
     let _ = ojd.set_rumble_callback(Box::new(|pad_id, low_freq, high_freq, duration_ms| {
         if let Some(rt) = crate::runtime::global_runtime() {
-            let target = rt
-                .gamepad_router
-                .snapshot()
-                .pads
-                .into_iter()
-                .find(|p| p.pad_id == pad_id)
-                .map(|p| p.peer_id);
+            let owned = PAD_OWNERS
+                .get()
+                .and_then(|m| m.lock().ok())
+                .and_then(|g| g.get(&pad_id).copied());
+            let target = owned.or_else(|| {
+                rt.gamepad_router
+                    .snapshot()
+                    .pads
+                    .into_iter()
+                    .find(|p| p.pad_id == pad_id)
+                    .map(|p| p.peer_id)
+            });
+            let is_stop = low_freq == 0 && high_freq == 0;
             if let Some(pid) = target
-                && rt
-                    .gamepad_router
-                    .allow_rumble(pid, pad_id, u32::from(duration_ms))
-                    .is_some()
+                && (is_stop
+                    || rt
+                        .gamepad_router
+                        .allow_rumble(pid, pad_id, u32::from(duration_ms))
+                        .is_some())
                 && let Some(conn) = rt.get_live_conn_public(pid)
             {
                 let msg = cc_protocol::wire::proto::PeripheralControlMessage {

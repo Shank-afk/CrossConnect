@@ -14,7 +14,7 @@ use jni::objects::{GlobalRef, JClass, JObject, JShortArray, JString, JValue};
 use jni::sys::{jboolean, jint, jlong};
 use jni::{JNIEnv, JavaVM};
 
-use crate::peripheral_io::{send_media_command, send_peripheral_msg};
+use crate::peripheral_io::{send_call_ducking, send_media_command, send_peripheral_msg};
 use crate::runtime::global_runtime;
 
 static P3_JAVA_VM: OnceLock<JavaVM> = OnceLock::new();
@@ -30,6 +30,28 @@ fn clear_exc(env: &mut JNIEnv<'_>) {
     }
 }
 
+fn call_p3_bool(
+    obj: &GlobalRef,
+    method: &str,
+    sig: &str,
+    args: &[JValue<'_, '_>],
+) -> PlatformResult<()> {
+    let vm = P3_JAVA_VM
+        .get()
+        .ok_or_else(|| PlatformError::Unavailable("JavaVM missing".to_owned()))?;
+    let mut env = vm
+        .attach_current_thread()
+        .map_err(|e| PlatformError::Io(format!("JNI attach failed: {e}")))?;
+    match env.call_method(obj, method, sig, args).and_then(|v| v.z()) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(PlatformError::Io(format!("{method} returned false"))),
+        Err(_) => {
+            clear_exc(&mut env);
+            Err(PlatformError::Io(format!("{method} threw")))
+        }
+    }
+}
+
 struct AndroidAudioOutput {
     obj: GlobalRef,
     pcm_buf: Mutex<Option<(usize, GlobalRef)>>,
@@ -37,33 +59,15 @@ struct AndroidAudioOutput {
 
 impl AudioOutput for AndroidAudioOutput {
     fn start(&self, sample_rate: u32, channels: u8) -> PlatformResult<()> {
-        let vm = P3_JAVA_VM
-            .get()
-            .ok_or_else(|| PlatformError::Unavailable("JavaVM missing".to_owned()))?;
-        let mut env = vm
-            .attach_current_thread()
-            .map_err(|e| PlatformError::Io(format!("JNI attach failed: {e}")))?;
-        let res = env
-            .call_method(
-                &self.obj,
-                "start",
-                "(II)Z",
-                &[
-                    JValue::Int(i32::try_from(sample_rate).unwrap_or(48_000)),
-                    JValue::Int(i32::from(channels)),
-                ],
-            )
-            .and_then(|v| v.z());
-        match res {
-            Ok(true) => Ok(()),
-            Ok(false) => Err(PlatformError::Io(
-                "CcAudioHub.start returned false".to_owned(),
-            )),
-            Err(_) => {
-                clear_exc(&mut env);
-                Err(PlatformError::Io("CcAudioHub.start threw".to_owned()))
-            }
-        }
+        call_p3_bool(
+            &self.obj,
+            "start",
+            "(II)Z",
+            &[
+                JValue::Int(i32::try_from(sample_rate).unwrap_or(48_000)),
+                JValue::Int(i32::from(channels)),
+            ],
+        )
     }
 
     fn write_pcm_frame(
@@ -110,7 +114,7 @@ impl AudioOutput for AndroidAudioOutput {
                 "set_short_array_region failed".to_owned(),
             ));
         }
-        let res = env
+        match env
             .call_method(
                 &self.obj,
                 "writePcm",
@@ -121,44 +125,24 @@ impl AudioOutput for AndroidAudioOutput {
                     JValue::Long(jlong::try_from(play_at_local_us).unwrap_or(0)),
                 ],
             )
-            .and_then(|v| v.z());
-        match res {
+            .and_then(|v| v.z())
+        {
             Ok(true) => Ok(()),
-            Ok(false) => Err(PlatformError::Io(
-                "CcAudioHub.writePcm returned false".to_owned(),
-            )),
+            Ok(false) => Err(PlatformError::Io("writePcm returned false".to_owned())),
             Err(_) => {
                 clear_exc(&mut env);
-                Err(PlatformError::Io("CcAudioHub.writePcm threw".to_owned()))
+                Err(PlatformError::Io("writePcm threw".to_owned()))
             }
         }
     }
 
     fn set_ducking(&self, percent: u8) -> PlatformResult<()> {
-        let vm = P3_JAVA_VM
-            .get()
-            .ok_or_else(|| PlatformError::Unavailable("JavaVM missing".to_owned()))?;
-        let mut env = vm
-            .attach_current_thread()
-            .map_err(|e| PlatformError::Io(format!("JNI attach failed: {e}")))?;
-        let res = env
-            .call_method(
-                &self.obj,
-                "setDucking",
-                "(I)Z",
-                &[JValue::Int(i32::from(percent.min(100)))],
-            )
-            .and_then(|v| v.z());
-        match res {
-            Ok(true) => Ok(()),
-            Ok(false) => Err(PlatformError::Io(
-                "CcAudioHub.setDucking returned false".to_owned(),
-            )),
-            Err(_) => {
-                clear_exc(&mut env);
-                Err(PlatformError::Io("CcAudioHub.setDucking threw".to_owned()))
-            }
-        }
+        call_p3_bool(
+            &self.obj,
+            "setDucking",
+            "(I)Z",
+            &[JValue::Int(i32::from(percent.min(100)))],
+        )
     }
 
     fn stop(&self) -> PlatformResult<()> {
@@ -168,8 +152,7 @@ impl AudioOutput for AndroidAudioOutput {
         let mut env = vm
             .attach_current_thread()
             .map_err(|e| PlatformError::Io(format!("JNI attach failed: {e}")))?;
-        let res = env.call_method(&self.obj, "stop", "()V", &[]);
-        if res.is_err() {
+        if env.call_method(&self.obj, "stop", "()V", &[]).is_err() {
             clear_exc(&mut env);
         }
         Ok(())
@@ -196,35 +179,17 @@ impl GamepadInput for AndroidGamepadInput {
         high_freq: u16,
         duration_ms: u16,
     ) -> PlatformResult<()> {
-        let vm = P3_JAVA_VM
-            .get()
-            .ok_or_else(|| PlatformError::Unavailable("JavaVM missing".to_owned()))?;
-        let mut env = vm
-            .attach_current_thread()
-            .map_err(|e| PlatformError::Io(format!("JNI attach failed: {e}")))?;
-        let res = env
-            .call_method(
-                &self.obj,
-                "setRumble",
-                "(IIII)Z",
-                &[
-                    JValue::Int(i32::from(pad_id)),
-                    JValue::Int(i32::from(low_freq)),
-                    JValue::Int(i32::from(high_freq)),
-                    JValue::Int(i32::from(duration_ms)),
-                ],
-            )
-            .and_then(|v| v.z());
-        match res {
-            Ok(true) => Ok(()),
-            Ok(false) => Err(PlatformError::Io(
-                "CcGamepadHub.setRumble returned false".to_owned(),
-            )),
-            Err(_) => {
-                clear_exc(&mut env);
-                Err(PlatformError::Io("CcGamepadHub.setRumble threw".to_owned()))
-            }
-        }
+        call_p3_bool(
+            &self.obj,
+            "setRumble",
+            "(IIII)Z",
+            &[
+                JValue::Int(i32::from(pad_id)),
+                JValue::Int(i32::from(low_freq)),
+                JValue::Int(i32::from(high_freq)),
+                JValue::Int(i32::from(duration_ms)),
+            ],
+        )
     }
 }
 
@@ -327,9 +292,7 @@ pub extern "system" fn Java_com_crossconnect_crossconnect_1app_crossconnect_Cros
         return;
     };
     let pad_name = env.get_string(&name).map(String::from).unwrap_or_default();
-    if env.exception_check().unwrap_or(false) {
-        let _ = env.exception_clear();
-    }
+    clear_exc(&mut env);
     let msg = PeripheralControlMessage {
         body: Some(peripheral_control_message::Body::GamepadPresence(
             GamepadPresence {
@@ -386,11 +349,16 @@ pub extern "system" fn Java_com_crossconnect_crossconnect_1app_crossconnect_Cros
     let Some(rt) = global_runtime() else {
         return;
     };
-    let pct = if active != 0 {
+    let is_active = active != 0;
+    let pct = if is_active {
         u8::try_from(percent.clamp(0, 100)).unwrap_or(20)
     } else {
         100
     };
     rt.audio_router.set_ducking(pct);
     rt.notify_changed();
+    let handle = rt.tokio_handle.clone();
+    handle.spawn(async move {
+        let _ = send_call_ducking(&rt, is_active, pct).await;
+    });
 }

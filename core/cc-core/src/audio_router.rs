@@ -43,6 +43,10 @@ pub(crate) struct AudioRouterInner {
     pub(crate) playing_rx: bool,
     pub(crate) rx_trim_ms: i32,
     pub(crate) rx_sync_delay_ms: u32,
+    pub(crate) last_play_at_us: u64,
+    pub(crate) last_rx_packet_us: u64,
+    pub(crate) rx_idle_watchdog_active: bool,
+    pub(crate) drift_skew_frames: u32,
     pub(crate) pending_pings: HashMap<u64, (PeerId, u64)>,
 }
 
@@ -69,6 +73,10 @@ impl Default for AudioRouterInner {
             playing_rx: false,
             rx_trim_ms: 0,
             rx_sync_delay_ms: DEFAULT_SYNC_DELAY_MS,
+            last_play_at_us: 0,
+            last_rx_packet_us: 0,
+            rx_idle_watchdog_active: false,
+            drift_skew_frames: 0,
             pending_pings: HashMap::new(),
         }
     }
@@ -212,7 +220,7 @@ impl AudioRouter {
         }
     }
 
-    /// Records a received `Pong` sample for NTP-style 4-timestamp offset estimation.
+    /// Records a received `Pong` sample for NTP-style 3-timestamp offset estimation (`t3 == t2`).
     pub fn record_pong(&self, seq: u64, responder_time_us: u64, t4_local_us: u64) {
         if let Ok(mut g) = self.inner.lock()
             && let Some((peer_id, t1_local_us)) = g.pending_pings.remove(&seq)
@@ -249,24 +257,45 @@ impl AudioRouter {
     ///
     /// Security (`AUDIT-M03-006`): `SyncConfig` is accepted only from the active source peer
     /// (or when idle), and local user pinning is never unilaterally overridden or cleared remotely.
-    pub fn on_route_event(&self, peer_id: PeerId, ev: &AudioRouteEvent) {
-        let Ok(mut g) = self.inner.lock() else {
-            return;
-        };
-        match ev.action() {
-            audio_route_event::Action::FocusChanged if !g.pinned => {
-                g.active_source = Some(peer_id);
-            }
-            audio_route_event::Action::SyncConfig
-                if g.active_source.is_none() || g.active_source == Some(peer_id) =>
-            {
-                if ev.sync_delay_ms > 0 {
-                    g.rx_sync_delay_ms =
-                        ev.sync_delay_ms.clamp(MIN_SYNC_DELAY_MS, MAX_SYNC_DELAY_MS);
+    /// If the active source omits `local_peer_id` from `active_target_peer_ids`, playback stops
+    /// immediately so Android releases `AudioTrack` and `FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK`.
+    pub fn on_route_event(&self, peer_id: PeerId, local_peer_id: PeerId, ev: &AudioRouteEvent) {
+        let stop_rx_out = {
+            let Ok(mut g) = self.inner.lock() else {
+                return;
+            };
+            let mut stop_rx = false;
+            match ev.action() {
+                audio_route_event::Action::FocusChanged if !g.pinned => {
+                    g.active_source = Some(peer_id);
                 }
-                g.rx_trim_ms = ev.peer_trim_ms.clamp(-100, 150);
+                audio_route_event::Action::SyncConfig
+                    if g.active_source.is_none() || g.active_source == Some(peer_id) =>
+                {
+                    let still_targeted = ev
+                        .active_target_peer_ids
+                        .iter()
+                        .any(|b| b.as_slice() == local_peer_id.as_bytes());
+                    if !still_targeted && g.playing_rx {
+                        g.playing_rx = false;
+                        g.last_play_at_us = 0;
+                        g.drift_skew_frames = 0;
+                        g.jitter.reset();
+                        stop_rx = true;
+                    } else {
+                        if ev.sync_delay_ms > 0 {
+                            g.rx_sync_delay_ms =
+                                ev.sync_delay_ms.clamp(MIN_SYNC_DELAY_MS, MAX_SYNC_DELAY_MS);
+                        }
+                        g.rx_trim_ms = ev.peer_trim_ms.clamp(-100, 150);
+                    }
+                }
+                _ => {}
             }
-            _ => {}
+            stop_rx
+        };
+        if stop_rx_out && let Some(out) = HostShimRegistry::global().audio_output() {
+            let _ = out.stop();
         }
     }
 
@@ -289,6 +318,8 @@ impl AudioRouter {
                 g.pinned = false;
                 let was_rx = g.playing_rx;
                 g.playing_rx = false;
+                g.last_play_at_us = 0;
+                g.drift_skew_frames = 0;
                 g.jitter.reset();
                 was_rx
             } else {
@@ -302,10 +333,37 @@ impl AudioRouter {
         stop_tx_tap
     }
 
+    /// Stops remote playback cleanly if no audio packet has arrived within `idle_us`.
+    pub(crate) fn stop_if_rx_idle(&self, now_us: u64, idle_us: u64) -> bool {
+        let should_stop = {
+            let Ok(mut g) = self.inner.lock() else {
+                return false;
+            };
+            if g.playing_rx
+                && g.last_rx_packet_us > 0
+                && now_us.saturating_sub(g.last_rx_packet_us) > idle_us
+            {
+                g.playing_rx = false;
+                g.last_play_at_us = 0;
+                g.drift_skew_frames = 0;
+                g.jitter.reset();
+                true
+            } else {
+                false
+            }
+        };
+        if should_stop && let Some(out) = HostShimRegistry::global().audio_output() {
+            let _ = out.stop();
+        }
+        should_stop
+    }
+
     /// Stops remote playback cleanly (e.g. app shutdown).
     pub fn stop_playback(&self) {
         if let Ok(mut g) = self.inner.lock() {
             g.playing_rx = false;
+            g.last_play_at_us = 0;
+            g.drift_skew_frames = 0;
             g.jitter.reset();
         }
         if let Some(out) = HostShimRegistry::global().audio_output() {
